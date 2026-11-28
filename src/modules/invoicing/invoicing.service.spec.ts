@@ -1098,6 +1098,21 @@ describe('InvoicingService', () => {
       expect(updated.contingencyMode).toBe(false);
       expect(invoiceRepo.save).toHaveBeenCalled();
     });
+
+    it('rechaza BadRequestException para TrackIDs sintéticos TRK-CONTINGENCY-* sin sobrescribir responseMessage', async () => {
+      const mockInv = {
+        id: 'inv-cont',
+        ncfNumber: 'E320000000150',
+        dgiiTrackId: 'TRK-CONTINGENCY-RFCE-1795890617773',
+        dgiiStatus: 'CONTINGENCY',
+        responseMessage: 'Resumen RFCE emitido en Contingencia por indisponibilidad de enlace DGII',
+      };
+      invoiceRepo.findOne.mockResolvedValue(mockInv);
+
+      await expect(service.syncDgiiStatus('inv-cont')).rejects.toThrow(BadRequestException);
+      expect(invoiceRepo.save).not.toHaveBeenCalled();
+      expect(mockInv.responseMessage).toBe('Resumen RFCE emitido en Contingencia por indisponibilidad de enlace DGII');
+    });
   });
 
   describe('rechazo pre-vuelo (XSD/firma) — persistencia del detalle del error', () => {
@@ -1198,6 +1213,53 @@ describe('InvoicingService', () => {
       });
 
       await expect(service.resendRejectedInvoiceToDgii('inv-dgii-rejected-1')).rejects.toThrow(ConflictException);
+    });
+
+    it('retransmite una factura E32 en CONTINGENCY preservando e-NCF, securityCode y signedXmlContent', async () => {
+      const dgiiClient = (service as any).dgiiClient;
+      const submitRfceSpy = jest.spyOn(dgiiClient, 'submitRfce').mockResolvedValueOnce({
+        trackId: 'REAL-RFCE-TRACK-999',
+        status: 'ACCEPTED',
+        securityCode: 'NEW_IGNORED',
+        qrCodeUrl: 'https://fc.dgii.gov.do/ecf/consultatimbre?...',
+        responseMessage: 'Resumen RFCE recibido y aceptado por DGII',
+        timestamp: new Date(),
+        signedAt: new Date(),
+        signedXml: '<RFCE>...</RFCE>',
+      });
+
+      invoiceRepo.findOne.mockResolvedValue({
+        id: 'inv-cont-rfce-1',
+        ncfNumber: 'E320000000150',
+        ncfType: 'E32',
+        dgiiStatus: 'CONTINGENCY',
+        dgiiTrackId: 'TRK-CONTINGENCY-RFCE-1795890617773',
+        contingencyMode: true,
+        securityCode: 'ZQngnR',
+        signedXmlContent: '<ECF><OriginalSigned /></ECF>',
+        qrCodeContent: 'https://fc.dgii.gov.do/ecf/consultatimbre?codigoseguridad=ZQngnR',
+        subtotal: 1000,
+        itbisTotal: 180,
+        grandTotal: 1180,
+        cdtAmount: 0,
+        iscAmount: 0,
+        paidAt: new Date('2026-11-28T18:30:17Z'),
+        client: { id: 'c1', name: 'Consumidor Final', docNumber: '00100000000' },
+      });
+
+      const updated = await service.resendRejectedInvoiceToDgii('inv-cont-rfce-1');
+
+      expect(submitRfceSpy).toHaveBeenCalledWith(
+        expect.stringContaining('<CodigoSeguridadeCF>ZQngnR</CodigoSeguridadeCF>'),
+        'E320000000150',
+        1180,
+      );
+      expect(updated.ncfNumber).toBe('E320000000150');
+      expect(updated.securityCode).toBe('ZQngnR');
+      expect(updated.signedXmlContent).toBe('<ECF><OriginalSigned /></ECF>');
+      expect(updated.dgiiStatus).toBe('ACCEPTED');
+      expect(updated.contingencyMode).toBe(false);
+      expect(updated.dgiiTrackId).toBe('REAL-RFCE-TRACK-999');
     });
   });
 

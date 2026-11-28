@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DgiiClientService } from './dgii-client.service';
+import { DgiiClientService, isContingencyTrackId } from './dgii-client.service';
 import { DgiiSignerService } from './dgii-signer.service';
 import { DgiiXsdValidatorService } from './dgii-xsd-validator.service';
 import { DgiiCertificationRun } from './entities/dgii-certification-run.entity';
@@ -261,5 +261,24 @@ describe('DgiiClientService — envío de RFCE y consulta de estado (sin Company
     runRepository.findOne.mockResolvedValueOnce({ status: 'CONTINGENCY', responseMessage: 'contingencia' });
     const contingencia = await service.queryTrackIdStatus('TRK-CONTINGENCY-2');
     expect(contingencia.estado).toBe('CONTINGENCIA');
+  });
+
+  it('isContingencyTrackId identifica prefijos de contingencia locales y descarta trackIds reales', () => {
+    expect(isContingencyTrackId('TRK-CONTINGENCY-RFCE-1795890617773')).toBe(true);
+    expect(isContingencyTrackId('TRK-CONTINGENCY-1700000000000')).toBe(true);
+    expect(isContingencyTrackId('TRK-DGII-123456')).toBe(false);
+    expect(isContingencyTrackId(null)).toBe(false);
+  });
+
+  it('ensureToken en entorno real lanza error si falla la semilla y no cachea token SBX_FALLBACK', async () => {
+    process.env.DGII_ENVIRONMENT = 'testecf';
+    const fakeClient = {
+      get: jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED')),
+      post: jest.fn(),
+    };
+    jest.spyOn(service as any, 'getHttpClient').mockReturnValue(fakeClient);
+
+    await expect(service.ensureToken()).rejects.toThrow(/No fue posible autenticar con la DGII/);
+    expect((service as any).tokenCache.size).toBe(0);
   });
 });

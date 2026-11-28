@@ -17,7 +17,12 @@ import { EmitInvoiceDto } from './dto/emit-invoice.dto';
 import { GenerateEcfDto } from './dto/generate-ecf.dto';
 import { UpdateEcfSequenceDto } from './dto/update-ecf-sequence.dto';
 import { DgiiXmlGeneratorService, EcfItemInput, UNIDAD_MEDIDA_UND, usesNcfExpiryDate, sanitizeProvincia } from './dgii/dgii-xml-generator.service';
-import { DgiiClientService, DgiiSendResult, isPreflightRejectionTrackId } from './dgii/dgii-client.service';
+import {
+  DgiiClientService,
+  DgiiSendResult,
+  isContingencyTrackId,
+  isPreflightRejectionTrackId,
+} from './dgii/dgii-client.service';
 import { DgiiSignerService } from './dgii/dgii-signer.service';
 import { PdfGeneratorService } from '../printing/pdf-generator.service';
 import { InvoiceReceiptMetadata } from '../printing/pdf-generator.types';
@@ -531,23 +536,29 @@ export class InvoicingService {
   /**
    * Reintenta el envío a la DGII de una factura rechazada PRE-VUELO (firma
    * XMLDSig o validación XSD local fallidas, ver `isPreflightRejectionTrackId`)
-   * — la DGII nunca recibió ese documento, así que el e-NCF no fue consumido
-   * ante ella y se reutiliza el MISMO número (no se asigna uno nuevo de la
-   * secuencia). Reconstruye el e-CF desde la venta asociada (mismos montos,
-   * cliente e impuestos ya persistidos en la factura) y vuelve a firmar,
-   * validar y transmitir. No aplica a un rechazo real DE la DGII (`RECHAZADO`
-   * tras recepción): ese documento sí fue transmitido y requiere una Nota de
-   * Crédito o una factura nueva, no un reintento.
+   * o emitida en modo CONTINGENCIA (`CONTINGENCY` / `TRK-CONTINGENCY-*`).
+   *
+   * En ambos casos el e-NCF ya reservado se reutiliza sin consumir uno nuevo.
+   * Para CONTINGENCIA se preservan además el `securityCode` y el XML firmado
+   * originales para no invalidar el QR ya entregado al cliente.
    */
   async resendRejectedInvoiceToDgii(invoiceId: string): Promise<InvoiceEntity> {
     const invoice = await this.findById(invoiceId);
 
-    if (invoice.dgiiStatus !== 'REJECTED' || !isPreflightRejectionTrackId(invoice.dgiiTrackId)) {
+    const isContingency = invoice.dgiiStatus === 'CONTINGENCY' || isContingencyTrackId(invoice.dgiiTrackId);
+    const isPreflightReject = invoice.dgiiStatus === 'REJECTED' && isPreflightRejectionTrackId(invoice.dgiiTrackId);
+
+    if (!isContingency && !isPreflightReject) {
       throw new ConflictException(
         `La factura ${invoice.ncfNumber || invoiceId} no es reintentable: solo se puede reenviar un rechazo previo ` +
-          `a la transmisión (firma/XSD local). Estado DGII actual: ${invoice.dgiiStatus} / trackId ${invoice.dgiiTrackId || 'N/A'}.`,
+          `a la transmisión (firma/XSD local) o un comprobante en CONTINGENCY. Estado DGII actual: ${invoice.dgiiStatus} / trackId ${invoice.dgiiTrackId || 'N/A'}.`,
       );
     }
+
+    if (isContingency) {
+      return this.retransmitContingencyInvoice(invoice);
+    }
+
     if (!invoice.sale || !invoice.ncfNumber || !invoice.ncfType) {
       throw new ConflictException(
         `La factura ${invoiceId} no tiene una venta asociada o le falta el e-NCF/tipo — no se puede reconstruir el e-CF.`,
@@ -577,6 +588,161 @@ export class InvoicingService {
     const saved = await this.invoiceRepository.save(invoice);
     await this.archiveFiscalDocuments(saved);
     return saved;
+  }
+
+  /**
+   * Retransmite a la DGII una factura que quedó en estado `CONTINGENCY`,
+   * conservando su e-NCF, Código de Seguridad y XML base firmado originales.
+   */
+  async retransmitContingencyInvoice(invoice: InvoiceEntity): Promise<InvoiceEntity> {
+    if (!invoice.ncfNumber || !invoice.ncfType) {
+      throw new ConflictException(`La factura ${invoice.id} no tiene e-NCF o tipo configurado.`);
+    }
+
+    const dgiiConfig = await this.dgiiClient.getConfig();
+    const fiscal = this.companyService ? await this.companyService.getCompanyFiscalInfo() : undefined;
+    const isConsumoMenor = invoice.ncfType === 'E32' && Number(invoice.grandTotal) < 250000;
+
+    let sendResult: DgiiSendResult;
+
+    if (isConsumoMenor && invoice.securityCode) {
+      const emisorRnc = fiscal?.rnc || dgiiConfig.rncEmisor;
+      const emisorNombre = fiscal?.razonSocial || dgiiConfig.razonSocialEmisor || 'SUMTECH';
+      const emissionDate = invoice.paidAt
+        ? new Date(invoice.paidAt)
+        : invoice.issuedAt
+          ? new Date(invoice.issuedAt)
+          : new Date();
+      const rfceRawXml = this.xmlGenerator.generateRfceXml(
+        invoice.ncfNumber,
+        emisorRnc,
+        Number(invoice.grandTotal),
+        Number(invoice.itbisTotal || 0),
+        invoice.securityCode,
+        {
+          razonSocialEmisor: emisorNombre,
+          fechaEmision: this.formatDateDgii(emissionDate),
+          rncComprador: invoice.buyerDocNumber || invoice.client?.docNumber || invoice.sale?.client?.docNumber,
+          razonSocialComprador:
+            invoice.buyerName || invoice.client?.name || invoice.sale?.client?.name || 'Consumidor Final',
+          montoGravadoTotal: Number(invoice.subtotal || 0),
+          montoGravadoI1: Number(invoice.subtotal || 0),
+          totalItbis1: Number(invoice.itbisTotal || 0),
+          impuestosAdicionales: [
+            { tipoImpuesto: '002', monto: Number(invoice.cdtAmount || 0) },
+            { tipoImpuesto: '004', monto: Number(invoice.iscAmount || 0) },
+          ],
+        },
+      );
+      sendResult = await this.dgiiClient.submitRfce(rfceRawXml, invoice.ncfNumber, Number(invoice.grandTotal));
+    } else if (invoice.signedXmlContent) {
+      sendResult = await this.dgiiClient.transmitSignedEcfXml(
+        invoice.signedXmlContent,
+        invoice.ncfNumber,
+        invoice.ncfType,
+        invoice.securityCode,
+      );
+    } else if (invoice.sale) {
+      const sale = invoice.sale;
+      if (!sale.client && invoice.client) {
+        sale.client = invoice.client;
+      }
+      const cdtAmount = Number(invoice.cdtAmount || 0);
+      const iscAmount = Number(invoice.iscAmount || 0);
+      const invoiceSubtotal = Number(invoice.subtotal || 0);
+      const ecfPayload = await this.buildEcfPayload(sale, invoice.ncfType, {
+        cdtAmount,
+        cdtTasa: cdtAmount > 0 && invoiceSubtotal > 0 ? (cdtAmount / invoiceSubtotal) * 100 : 0,
+        iscAmount,
+        iscTasa: iscAmount > 0 && invoiceSubtotal > 0 ? (iscAmount / invoiceSubtotal) * 100 : 0,
+        forcedNcf: { ncfNumber: invoice.ncfNumber, ncfExpiryDate: invoice.ncfExpiryDate },
+      });
+      Object.assign(invoice, ecfPayload);
+      const saved = await this.invoiceRepository.save(invoice);
+      await this.archiveFiscalDocuments(saved);
+      return saved;
+    } else {
+      throw new ConflictException(
+        `La factura ${invoice.ncfNumber} en CONTINGENCY no tiene XML firmado ni venta asociada para retransmitir.`,
+      );
+    }
+
+    invoice.dgiiStatus = sendResult.status;
+    invoice.dgiiTrackId = sendResult.trackId;
+    invoice.responseMessage = sendResult.responseMessage;
+    invoice.contingencyMode = sendResult.status === 'CONTINGENCY';
+    if (sendResult.rawResponse !== undefined) {
+      invoice.dgiiResponse = sendResult.rawResponse;
+    } else if (sendResult.validationErrors?.length) {
+      invoice.dgiiResponse = {
+        preflightRejection: true,
+        trackId: sendResult.trackId,
+        validationErrors: sendResult.validationErrors,
+      };
+    }
+
+    // Preservar XML base y QR originales si ya existían (especialmente crítico para RFCE)
+    if (!invoice.signedXmlContent && sendResult.signedXml) {
+      invoice.signedXmlContent = sendResult.signedXml;
+    }
+    if (!invoice.qrCodeContent && sendResult.qrCodeUrl) {
+      invoice.qrCodeContent = sendResult.qrCodeUrl;
+    }
+    if (!invoice.securityCode && sendResult.securityCode) {
+      invoice.securityCode = sendResult.securityCode;
+    }
+
+    const saved = await this.invoiceRepository.save(invoice);
+    await this.archiveFiscalDocuments(saved);
+    return saved;
+  }
+
+  /**
+   * Recupera y retransmite en lote las facturas en estado `CONTINGENCY` del
+   * tenant activo. Se detiene si la DGII continúa inalcanzable para no saturar
+   * los reintentos en un enlace caído.
+   */
+  async recoverContingencyInvoicesForCurrentTenant(
+    limit = 20,
+  ): Promise<{ attempted: number; recovered: number; failed: number }> {
+    const dgiiConfig = await this.dgiiClient.getConfig();
+    if (dgiiConfig.environment === 'sandbox') {
+      return { attempted: 0, recovered: 0, failed: 0 };
+    }
+
+    const pending = await this.invoiceRepository.find({
+      where: { status: 'ISSUED', dgiiStatus: 'CONTINGENCY' },
+      relations: ['client', 'sale', 'sale.client', 'sale.details'],
+      order: { paidAt: 'ASC', issuedAt: 'ASC' },
+      take: limit,
+    });
+
+    let attempted = 0;
+    let recovered = 0;
+    let failed = 0;
+
+    for (const inv of pending) {
+      attempted++;
+      try {
+        const updated = await this.retransmitContingencyInvoice(inv);
+        if (updated.dgiiStatus === 'ACCEPTED' || updated.dgiiStatus === 'PENDING') {
+          recovered++;
+        } else if (updated.dgiiStatus === 'CONTINGENCY') {
+          failed++;
+          // Enlace aún caído: abortar el resto del lote hasta el próximo ciclo
+          break;
+        } else {
+          failed++;
+        }
+      } catch (err: any) {
+        failed++;
+        this.logger.warn(
+          `Error retransmitiendo factura en contingencia ${inv.ncfNumber || inv.id}: ${err.message}`,
+        );
+      }
+    }
+
+    return { attempted, recovered, failed };
   }
 
   /**
@@ -954,6 +1120,12 @@ export class InvoicingService {
       );
     }
 
+    if (isContingencyTrackId(invoice.dgiiTrackId) || isPreflightRejectionTrackId(invoice.dgiiTrackId)) {
+      throw new BadRequestException(
+        `El TrackID ${invoice.dgiiTrackId} es un identificador local y no existe en la DGII. Use "Reintentar envío a DGII" para transmitir el comprobante.`,
+      );
+    }
+
     const queryResult = await this.dgiiClient.queryTrackIdStatus(invoice.dgiiTrackId);
 
     const estadoStr = String(queryResult?.estado || queryResult?.status || '').toUpperCase();
@@ -971,7 +1143,7 @@ export class InvoicingService {
       invoice.dgiiStatus = 'CONTINGENCY';
     }
 
-    if (queryResult?.mensaje) {
+    if (queryResult?.mensaje && estadoStr !== 'NO_ENCONTRADO') {
       invoice.responseMessage = queryResult.mensaje;
     }
     invoice.dgiiResponse = queryResult;

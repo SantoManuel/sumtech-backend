@@ -51,6 +51,14 @@ export function isPreflightRejectionTrackId(trackId?: string | null): boolean {
   );
 }
 
+/**
+ * Identifica un trackId sintético generado localmente cuando el enlace hacia la
+ * DGII no estuvo disponible durante la emisión (`CONTINGENCY`).
+ */
+export function isContingencyTrackId(trackId?: string | null): boolean {
+  return !!trackId && trackId.startsWith('TRK-CONTINGENCY-');
+}
+
 export interface ConnectionDiagnosticResult {
   environment: string;
   baseUrl: string;
@@ -266,6 +274,11 @@ export class DgiiClientService {
     });
   }
 
+  invalidateTokenCache(): void {
+    const cacheKey = this.tenantContext.hasContext() ? this.tenantContext.getSlug() : '__global__';
+    this.tokenCache.delete(cacheKey);
+  }
+
   /**
    * Garantiza la obtención y vigencia de un Token Bearer autenticado por la
    * DGII — cacheado por tenant (`tokenCache`), nunca en un solo campo
@@ -321,11 +334,9 @@ export class DgiiClientService {
       this.logger.log(`Autenticación DGII exitosa. Token obtenido válido hasta: ${expiresAt.toISOString()}`);
       return token;
     } catch (error: any) {
-      this.logger.warn(`No fue posible autenticar con los servidores web de la DGII: ${error.message}. Activando modo sandbox/contingencia.`);
-      const token = `SBX_FALLBACK_${Date.now()}`;
-      const expiresAt = new Date(Date.now() + 3600 * 1000);
-      this.tokenCache.set(cacheKey, { token, expiresAt });
-      return token;
+      this.tokenCache.delete(cacheKey);
+      this.logger.warn(`No fue posible autenticar con los servidores web de la DGII: ${error.message}.`);
+      throw new Error(`No fue posible autenticar con la DGII: ${error.message}`);
     }
   }
 
@@ -528,6 +539,68 @@ export class DgiiClientService {
     // 2. Generar URL QR directamente del XML firmado (Fuente Única de Verdad: 0 drift)
     const qrCodeUrl = buildQrUrlFromSignedXml(signedXml, config.environment);
 
+    return this.transmitValidatedSignedEcf(signedXml, eNcf, securityCode, qrCodeUrl, signedAt, config);
+  }
+
+  /**
+   * Retransmite a la DGII un e-CF que YA fue firmado digitalmente (p. ej. una
+   * factura emitida en estado `CONTINGENCY`), preservando intactos el e-NCF,
+   * el Código de Seguridad y la firma XMLDSig originales para no invalidar el QR
+   * entregado al cliente.
+   */
+  async transmitSignedEcfXml(
+    signedXml: string,
+    eNcf: string,
+    ncfType: string,
+    existingSecurityCode?: string,
+  ): Promise<DgiiSendResult> {
+    const config = await this.resolveConfig();
+    const sigValidation = this.signerService.verifySignature(signedXml);
+    const securityCode = existingSecurityCode || this.signerService.extractSecurityCodeFromSignedXml(signedXml);
+    const qrCodeUrl = buildQrUrlFromSignedXml(signedXml, config.environment);
+    const signedAt = new Date();
+
+    if (!sigValidation.valid) {
+      return {
+        trackId: `TRK-SIG-ERR-${Date.now()}`,
+        status: 'REJECTED',
+        securityCode,
+        qrCodeUrl,
+        responseMessage: `Firma digital XMLDSig no válida: ${sigValidation.error}`,
+        timestamp: new Date(),
+        signedAt,
+        signedXml,
+        validationErrors: [sigValidation.error || 'Firma digital no válida'],
+      };
+    }
+
+    const tipoDoc = ecfTipoDoc(ncfType);
+    const validation = this.xsdValidator.validateEcf(signedXml, tipoDoc);
+    if (!validation.valid) {
+      return {
+        trackId: `TRK-XSD-ERR-${Date.now()}`,
+        status: 'REJECTED',
+        securityCode,
+        qrCodeUrl,
+        responseMessage: `Validación XSD local fallida: ${validation.errors.join(' | ')}`,
+        timestamp: new Date(),
+        signedAt,
+        signedXml,
+        validationErrors: validation.errors,
+      };
+    }
+
+    return this.transmitValidatedSignedEcf(signedXml, eNcf, securityCode, qrCodeUrl, signedAt, config);
+  }
+
+  private async transmitValidatedSignedEcf(
+    signedXml: string,
+    eNcf: string,
+    securityCode: string,
+    qrCodeUrl: string,
+    signedAt: Date,
+    config: DgiiConfig,
+  ): Promise<DgiiSendResult> {
     // 3. Enviar a DGII si no estamos en sandbox puro
     if (config.environment !== 'sandbox') {
       try {
@@ -599,6 +672,9 @@ export class DgiiClientService {
           rawResponse: data,
         };
       } catch (err: any) {
+        if (err?.response?.status === 401) {
+          this.invalidateTokenCache();
+        }
         this.logger.warn(`Fallo en el envío online a DGII (${err.message}). Registrando factura en modo CONTINGENCIA.`);
         return {
           trackId: `TRK-CONTINGENCY-${Date.now()}`,
@@ -713,6 +789,9 @@ export class DgiiClientService {
           return { trackId, status, securityCode, qrCodeUrl, responseMessage, timestamp: new Date(),
         signedAt, signedXml, rawResponse: data };
         } catch (err: any) {
+          if (err?.response?.status === 401) {
+            this.invalidateTokenCache();
+          }
           const errorData = err.response?.data;
           const isDgiiReject = err.response?.status === 400 || errorData?.estado === 'Rechazado' || errorData?.estado === 'RECHAZADO';
           if (isDgiiReject) {

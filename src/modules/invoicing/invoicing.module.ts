@@ -13,6 +13,7 @@ import { ClientEntity } from '../clients/entities/client.entity';
 import { ContractEntity } from '../clients/entities/contract.entity';
 import { PlanEntity } from '../plans/entities/plan.entity';
 import { DgiiModule } from './dgii/dgii.module';
+import { DgiiContingencyRecoveryService } from './dgii/dgii-contingency-recovery.service';
 import { UsersModule } from '../users/users.module';
 import { PrintingModule } from '../printing/printing.module';
 import { CompanyModule } from '../company/company.module';
@@ -39,7 +40,7 @@ import { StorageModule } from '../storage/storage.module';
     JwtModule.register({}),
   ],
   controllers: [InvoicingController],
-  providers: [InvoicingService],
+  providers: [InvoicingService, DgiiContingencyRecoveryService],
   exports: [InvoicingService, DgiiModule],
 })
 export class InvoicingModule {}
