@@ -117,6 +117,7 @@ export class CompanyController {
     }
 
     res.setHeader('Content-Type', logoData.mimeType);
+    res.vary('X-Tenant-Slug');
     res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
     return res.send(logoData.buffer);
   }

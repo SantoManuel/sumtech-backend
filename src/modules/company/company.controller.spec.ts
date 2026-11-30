@@ -140,12 +140,14 @@ describe('CompanyController', () => {
     it('debe transmitir los bytes del logo con cabeceras de content-type y cache', async () => {
       const resMock = {
         setHeader: jest.fn(),
+        vary: jest.fn(),
         send: jest.fn(),
       } as any;
 
       await controller.getLogo(resMock);
 
       expect(resMock.setHeader).toHaveBeenCalledWith('Content-Type', 'image/png');
+      expect(resMock.vary).toHaveBeenCalledWith('X-Tenant-Slug');
       expect(resMock.setHeader).toHaveBeenCalledWith(
         'Cache-Control',
         'public, max-age=86400, stale-while-revalidate=604800',
