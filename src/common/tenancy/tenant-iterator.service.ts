@@ -26,9 +26,10 @@ export class TenantIteratorService {
   async runForEachActiveTenant(
     label: string,
     fn: (tenant: TenantEntity) => Promise<void>,
+    includeTrial = false,
   ): Promise<void> {
     const activeTenants = await this.tenantRepository.find({
-      where: { status: TenantStatus.ACTIVE },
+      where: includeTrial ? [{ status: TenantStatus.ACTIVE }, { status: TenantStatus.TRIAL }] : { status: TenantStatus.ACTIVE },
     });
 
     this.logger.log(`[${label}] procesando ${activeTenants.length} tenant(s) activo(s)`);

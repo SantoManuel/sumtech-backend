@@ -170,6 +170,7 @@ export class NetworkProvisioningService {
     if (dto.nodeId !== undefined) access.nodeId = dto.nodeId;
     if (dto.onuId !== undefined) access.onuId = dto.onuId;
     if (dto.suspensionMediumOverride !== undefined) access.suspensionMediumOverride = dto.suspensionMediumOverride;
+    if (dto.pppProfileOverride !== undefined) access.pppProfileOverride = dto.pppProfileOverride;
     if (dto.username !== undefined) access.username = dto.username;
     if (dto.serviceAlias !== undefined) access.serviceAlias = dto.serviceAlias;
     if (dto.ipAddress !== undefined) access.ipAddress = dto.ipAddress;
@@ -254,12 +255,16 @@ export class NetworkProvisioningService {
   }
 
   /**
-   * Garantiza que el perfil de velocidad del plan contratado esté aplicado
-   * en el nodo real (Fase 07). No es un error que no haya nada que
-   * sincronizar todavía — devuelve null en esos casos, sin auditar ruido:
-   * contrato/plan inexistente, plan sin velocidad (ej. solo TV, speedMbps=0
-   * — sincronizarlo dejaría al cliente con un perfil de 0 Mbps), o acceso
-   * sin nodo/usuario configurados aún.
+   * Garantiza que el perfil de velocidad esté aplicado en el nodo real (Fase
+   * 07). Si el cliente tiene un perfil asignado a mano (`pppProfileOverride`,
+   * elegido siempre de la lista real del router), ese manda sobre el del
+   * plan -- así una resincronización automática por cambio de velocidad de
+   * OTRO plan (ver NetworkPlanSpeedChangedListener) nunca lo pisa en
+   * silencio. No es un error que no haya nada que sincronizar todavía —
+   * devuelve null en esos casos, sin auditar ruido: contrato/plan
+   * inexistente, plan sin velocidad (ej. solo TV, speedMbps=0 — sincronizarlo
+   * dejaría al cliente con un perfil de 0 Mbps), o acceso sin nodo/usuario
+   * configurados aún.
    */
   async syncProfileForContract(contractId: string): Promise<NetworkAccessEntity | null> {
     const contract = await this.contractRepository.findOne({ where: { id: contractId }, relations: ['plan'] });
@@ -283,7 +288,7 @@ export class NetworkProvisioningService {
     }
 
     const port = await this.resolvePort(access);
-    const profileName = contract.plan.pppProfileId || buildRouterProfileName(speedMbps);
+    const profileName = access.pppProfileOverride || contract.plan.pppProfileId || buildRouterProfileName(speedMbps);
     const result = await port.syncProfile(access, { name: profileName, rateLimitMbps: speedMbps });
 
     access.lastSyncAt = new Date();

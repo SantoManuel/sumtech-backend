@@ -1,0 +1,33 @@
+import { buildVpnScript, rosQuote } from './vpn-script';
+import { VpnTunnelEntity } from '../../platform/entities/vpn-tunnel.entity';
+
+const tunnel = { id: '11111111-1111-4111-8111-111111111111', type: 'SSTP', interfaceName: 'st-11111111',
+  serverHost: '66.94.107.219', serverPort: 4443, assignedIp: '10.253.0.9', localIp: '10.253.0.1', username: 'st-user' } as VpnTunnelEntity;
+const management = { transport: 'ROUTEROS_API', port: 18728, https: false, sshPort: 2222 };
+describe('VPN script', () => {
+  it('escapes RouterOS interpolation and quotes, including certificate newlines', () => {
+    expect(rosQuote('a"$x\\\nb')).toBe('"a\\"\\$x\\\\\\nb"');
+  });
+  it('installs CA from console and validates SSTP server without default route', () => {
+    const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
+    expect(script).toContain('contents="PEM\\nDATA"');
+    expect(script).toContain('verify-server-certificate=yes');
+    expect(script).toContain('verify-server-address-from-certificate=yes');
+    expect(script).toContain('add-default-route=no');
+    expect(script).toContain('port=4443');
+    expect(script).toContain('/ip service set api disabled=no port=18728');
+    expect(script).toContain('/ip service set ssh disabled=no port=2222');
+    expect(script).not.toMatch(/no onu|\/ip route remove|wg-sumtech|\breset-configuration\b/);
+  });
+  it('does not silently generate SSTP with certificate checks disabled', () => {
+    expect(() => buildVpnScript(tunnel, 'secret', management)).toThrow('certificado');
+  });
+  it('uses dedicated interface and guards all WireGuard creations for retries', () => {
+    const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
+    expect(script).toContain('endpoint-port=51820');
+    expect(script).toContain('allowed-address="10.253.0.1/32"');
+    expect(script).toContain('persistent-keepalive=25s');
+    expect(script.match(/:if \(\[:len/g)!.length).toBeGreaterThanOrEqual(4);
+    expect(script).not.toContain('0.0.0.0/0');
+  });
+});

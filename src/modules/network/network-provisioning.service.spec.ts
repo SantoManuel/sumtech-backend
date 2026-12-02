@@ -460,6 +460,20 @@ describe('NetworkProvisioningService', () => {
       );
     });
 
+    it('antepone pppProfileOverride al perfil del plan cuando el cliente tiene uno asignado a mano', async () => {
+      contractRepo.findOne.mockResolvedValue({ id: 'contract-1', plan: { speedMbps: 50, pppProfileId: 'PPPOE-50M' } });
+      accessRepo.findOneBy.mockResolvedValue(
+        makeAccess({ nodeId: 'node-1', username: 't1@tecmas', pppProfileOverride: 'Perfil-VIP-Juan' }),
+      );
+
+      await service.syncProfileForContract('contract-1');
+
+      expect(port.syncProfile).toHaveBeenCalledWith(
+        expect.objectContaining({ nodeId: 'node-1', username: 't1@tecmas' }),
+        { name: 'Perfil-VIP-Juan', rateLimitMbps: 50 },
+      );
+    });
+
     it('si el adaptador falla, registra el error en el acceso y en la auditoría', async () => {
       contractRepo.findOne.mockResolvedValue({ id: 'contract-1', plan: { speedMbps: 50 } });
       accessRepo.findOneBy.mockResolvedValue(makeAccess({ nodeId: 'node-1', username: 't1@tecmas' }));

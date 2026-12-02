@@ -12,6 +12,7 @@ import { WireGuardHubClient } from '../network-connectivity/services/wireguard-h
 import { DeviceHealthService } from '../network-connectivity/services/device-health.service';
 import { DeviceOperationLogger } from '../network-connectivity/services/device-operation-logger.service';
 import { NodePortalRegistryEntity } from '../platform/entities/node-portal-registry.entity';
+import { VpnTunnelEntity } from '../platform/entities/vpn-tunnel.entity';
 import { TenantContextService } from '../../common/tenancy/tenant-context.service';
 
 describe('NetworkNodesService', () => {
@@ -114,6 +115,7 @@ describe('NetworkNodesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NetworkNodesService,
+        { provide: getRepositoryToken(VpnTunnelEntity, 'platform'), useValue: { count: jest.fn().mockResolvedValue(0), findOne: jest.fn().mockResolvedValue(null) } },
         { provide: getRepositoryToken(NetworkNodeEntity), useValue: nodeRepo },
         { provide: getRepositoryToken(ZoneEntity), useValue: zoneRepo },
         { provide: getRepositoryToken(NetworkAccessEntity), useValue: accessRepo },

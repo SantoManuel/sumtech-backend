@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { TenantTypeOrmModule } from '../../common/tenancy/tenant-typeorm.module';
 import { JwtModule } from '@nestjs/jwt';
 import { NodePortalRegistryEntity } from '../platform/entities/node-portal-registry.entity';
+import { VpnTunnelEntity } from '../platform/entities/vpn-tunnel.entity';
 import { ZonesService } from './zones.service';
 import { ZonesController } from './zones.controller';
 import { NetworkNodesService } from './network-nodes.service';
@@ -78,7 +79,7 @@ import { PendingOperationsController } from './pending-operations.controller';
       OltEntity,
       AddressEntity,
     ]),
-    TypeOrmModule.forFeature([NodePortalRegistryEntity], 'platform'),
+    TypeOrmModule.forFeature([NodePortalRegistryEntity, VpnTunnelEntity], 'platform'),
     BullModule.registerQueue({ name: NETWORK_OPS_QUEUE }),
     NetworkConnectivityModule,
     UsersModule,

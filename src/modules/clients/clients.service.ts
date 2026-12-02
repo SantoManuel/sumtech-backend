@@ -851,6 +851,10 @@ export class ClientsService {
         effectiveSuspensionMedium = 'PPPOE';
       }
 
+      // Mismo orden de precedencia que NetworkProvisioningService.syncProfileForContract():
+      // override manual del cliente > perfil del plan > ninguno (se construye uno automático recién al sincronizar).
+      const effectivePppProfile = access?.pppProfileOverride || plan?.pppProfileId || null;
+
       return {
         contractId: c.id,
         contractNumber: c.contractNumber,
@@ -894,6 +898,8 @@ export class ClientsService {
           : null,
         effectiveSuspensionMedium,
         suspensionMediumOverride: access?.suspensionMediumOverride || null,
+        effectivePppProfile,
+        pppProfileOverride: access?.pppProfileOverride || null,
         networkAccessId: access?.id || null,
       };
     });

@@ -1,3 +1,4 @@
+import { VpnTunnelsModule } from './modules/network/vpn/vpn-tunnels.module';
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -111,6 +112,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     BillingModule,
     DailyClosuresModule,
     NetworkModule,
+    VpnTunnelsModule,
     OltModule,
     GenieAcsModule,
     CompanyModule,

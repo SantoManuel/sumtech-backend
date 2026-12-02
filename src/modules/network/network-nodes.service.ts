@@ -12,6 +12,7 @@ import { ZoneEntity } from './entities/zone.entity';
 import { NetworkAccessEntity } from './entities/network-access.entity';
 import { WireguardPeerEntity } from './entities/wireguard-peer.entity';
 import { NodePortalRegistryEntity } from '../platform/entities/node-portal-registry.entity';
+import { VpnTunnelEntity } from '../platform/entities/vpn-tunnel.entity';
 import { TenantContextService } from '../../common/tenancy/tenant-context.service';
 import { CreateNetworkNodeDto } from './dto/create-network-node.dto';
 import { UpdateNetworkNodeDto } from './dto/update-network-node.dto';
@@ -46,6 +47,7 @@ export class NetworkNodesService {
     private readonly deviceHealthService: DeviceHealthService,
     private readonly deviceOperationLogger: DeviceOperationLogger,
     private readonly tenantContext: TenantContextService,
+    @InjectRepository(VpnTunnelEntity, 'platform') private readonly vpnRepository: Repository<VpnTunnelEntity>,
   ) {}
 
   async findAll(dto?: ListNetworkNodesDto, activeOnly = false) {
@@ -152,6 +154,9 @@ export class NetworkNodesService {
 
   async delete(id: string): Promise<{ success: boolean; message: string }> {
     const node = await this.findById(id);
+    if (await this.vpnRepository.count({ where: { tenantId: this.tenantContext.getTenantId(), nodeId: id, enabled: true } })) {
+      throw new ConflictException('Desactiva los túneles VPN asociados antes de eliminar el MikroTik.');
+    }
 
     // RF-MKT-009: Validación de dependencias antes de eliminar
     const activeAccessesCount = await this.accessRepository.count({
@@ -268,6 +273,10 @@ export class NetworkNodesService {
     const node = await this.findById(id);
     if (node.connectionMethod !== 'wireguard') {
       throw new BadRequestException(`El nodo ${node.name} no está configurado con método WireGuard`);
+    }
+    const managed = await this.vpnRepository.findOne({ where: { assignedIp: node.wireguardIp || '10.254.1.2' } });
+    if (managed) {
+      throw new ConflictException('La dirección está reservada por un túnel administrado. Usa la vista Túneles VPN para generar su configuración y conservar sus dependencias.');
     }
 
     const serverEndpoint = process.env.WIREGUARD_SERVER_ENDPOINT;

@@ -13,6 +13,12 @@ export class UpsertNetworkAccessDto {
   @IsIn(['PPPOE', 'OLT_NATIVE', 'DHCP'], { message: 'suspensionMediumOverride debe ser PPPOE, OLT_NATIVE o DHCP' })
   suspensionMediumOverride?: 'PPPOE' | 'OLT_NATIVE' | 'DHCP';
 
+  /** Nombre de un perfil PPP real del router (el frontend solo deja elegir entre los que devuelve GET /network/nodes/:id/ppp/profiles). null limpia el override y vuelve al perfil del plan. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100, { message: 'pppProfileOverride no puede superar 100 caracteres' })
+  pppProfileOverride?: string | null;
+
   @IsOptional()
   @IsString()
   @MaxLength(150, { message: 'El usuario no puede superar 150 caracteres' })

@@ -1,3 +1,4 @@
+import { VpnTunnelEntity } from '../modules/platform/entities/vpn-tunnel.entity';
 import { registerAs } from '@nestjs/config';
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { DataSource, DataSourceOptions } from 'typeorm';
@@ -21,6 +22,7 @@ export const platformEntities = [
   SupportAccessSessionEntity,
   PlatformAuditLogEntity,
   TenantTunnelAllocationEntity,
+  VpnTunnelEntity,
   NodePortalRegistryEntity,
 ];
 

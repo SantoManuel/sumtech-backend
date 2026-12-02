@@ -43,6 +43,15 @@ export class NetworkAccessEntity {
   @Column({ name: 'suspension_medium_override', type: 'varchar', length: 30, nullable: true })
   suspensionMediumOverride?: 'PPPOE' | 'OLT_NATIVE' | 'DHCP';
 
+  /**
+   * Perfil PPP de MikroTik asignado a mano para este cliente, por encima del
+   * heredado del plan (ver `pppProfileId` en PlanEntity). Siempre debe ser el
+   * nombre de un perfil real leído en vivo del router (nunca texto libre
+   * desde la UI) -- ver NetworkProvisioningService.syncProfileForContract().
+   */
+  @Column({ name: 'ppp_profile_override', type: 'varchar', length: 100, nullable: true })
+  pppProfileOverride?: string | null;
+
   @Column({ name: 'vlan_id', type: 'uuid', nullable: true })
   vlanId?: string;
 
