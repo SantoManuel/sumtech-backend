@@ -71,6 +71,12 @@ export class RouterConsoleGateway implements OnGatewayConnection, OnGatewayDisco
   ) {}
 
   async handleConnection(client: Socket): Promise<void> {
+    // Handle fuera del try, solo para poder cerrarlo en el catch si la
+    // conexión SSH llegó a abrirse pero un paso posterior (shell(), etc.)
+    // falló -- sin esto, un cliente SSH ya conectado quedaba huérfano
+    // (nunca se llamaba a `.end()`), consumiendo uno de los slots de sesión
+    // SSH limitados del router en cada intento fallido.
+    let sshClientForCleanup: SshClient | undefined;
     try {
       const token = client.handshake.auth?.token as string | undefined;
       if (!token) {
@@ -113,6 +119,7 @@ export class RouterConsoleGateway implements OnGatewayConnection, OnGatewayDisco
       const username = node.apiUser || process.env.ROUTEROS_USER || 'admin';
 
       const sshClient = new SshClient();
+      sshClientForCleanup = sshClient;
 
       await new Promise<void>((resolve, reject) => {
         sshClient.once('ready', () => resolve());
@@ -170,6 +177,13 @@ export class RouterConsoleGateway implements OnGatewayConnection, OnGatewayDisco
       });
     } catch (err: any) {
       this.logger.warn(`Conexión de consola RouterOS rechazada: ${err.message}`);
+      if (sshClientForCleanup && !this.sessions.has(client.id)) {
+        try {
+          sshClientForCleanup.end();
+        } catch {
+          // Ignorar -- ya se reportó (o no) el error real arriba.
+        }
+      }
       client.emit('error', err.message || 'No se pudo iniciar la sesión de consola.');
       client.disconnect(true);
     }

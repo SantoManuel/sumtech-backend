@@ -179,7 +179,7 @@ describe('RouterConsoleGateway', () => {
       expect(client.emit).toHaveBeenCalledWith('output', 'comment=test\n');
     });
 
-    it('si el SSH falla al conectar, emite error clasificado y desconecta', async () => {
+    it('si el SSH falla al conectar, emite error clasificado, desconecta y cierra el cliente SSH (no lo deja huérfano)', async () => {
       fakeSshClient.connect.mockImplementation(() => {
         process.nextTick(() => fakeSshClient.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })));
       });
@@ -188,6 +188,19 @@ describe('RouterConsoleGateway', () => {
       await gateway.handleConnection(client);
 
       expect(client.disconnect).toHaveBeenCalledWith(true);
+      expect(fakeSshClient.end).toHaveBeenCalled();
+      expect((gateway as any).sessions.has(client.id)).toBe(false);
+    });
+
+    it('si falla shell() tras un connect SSH exitoso, igual cierra el cliente SSH ya conectado (no queda huérfano consumiendo un slot del router)', async () => {
+      fakeSshClient.shell.mockImplementation((_opts: any, cb: any) => cb(new Error('channel open failure')));
+      const client = makeFakeClientSocket();
+
+      await gateway.handleConnection(client);
+
+      expect(client.disconnect).toHaveBeenCalledWith(true);
+      expect(fakeSshClient.end).toHaveBeenCalled();
+      expect((gateway as any).sessions.has(client.id)).toBe(false);
     });
   });
 
