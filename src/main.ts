@@ -1,6 +1,6 @@
 // Debe ser el primer import: parchea node-routeros antes de que cualquier
-// módulo abra una conexión RouterOS real (ver node-routeros-empty-reply.patch.ts).
-import './modules/network/routeros/node-routeros-empty-reply.patch';
+// módulo abra una conexión RouterOS real (ver node-routeros-resilience.patch.ts).
+import './modules/network/routeros/node-routeros-resilience.patch';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger, RequestMethod } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
