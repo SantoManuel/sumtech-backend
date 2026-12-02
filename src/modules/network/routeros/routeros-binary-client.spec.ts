@@ -453,6 +453,83 @@ describe('RouterOsBinaryClient', () => {
     });
   });
 
+  describe('findDhcpServerByInterface (adelantado del Lote B -- getVlanServiceStatuses)', () => {
+    it('encuentra el servidor DHCP de esa interfaz', async () => {
+      mockWrite.mockResolvedValue([
+        { '.id': '*1', name: 'dhcp-vlan100', interface: 'vlan100', 'address-pool': 'pool-100' },
+        { '.id': '*2', name: 'dhcp-vlan400', interface: 'vlan400', 'address-pool': 'pool-clientes' },
+      ]);
+
+      const result = await client.findDhcpServerByInterface('vlan400');
+
+      expect(mockWrite).toHaveBeenCalledWith('/ip/dhcp-server/print');
+      expect(result).toEqual({ id: '*2', name: 'dhcp-vlan400', addressPool: 'pool-clientes' });
+    });
+
+    it('devuelve null si ninguna interfaz coincide', async () => {
+      mockWrite.mockResolvedValue([{ '.id': '*1', name: 'dhcp-vlan100', interface: 'vlan100' }]);
+      const result = await client.findDhcpServerByInterface('vlan999');
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('findPppoeServerByInterface (adelantado del Lote B -- getVlanServiceStatuses)', () => {
+    it('encuentra el servidor PPPoE de esa interfaz', async () => {
+      mockWrite.mockResolvedValue([
+        { '.id': '*1', 'service-name': 'pppoe-vlan100', interface: 'vlan100', 'default-profile': 'default' },
+        { '.id': '*2', 'service-name': 'pppoe-vlan400', interface: 'vlan400', 'default-profile': 'Sumtech-50Mbps' },
+      ]);
+
+      const result = await client.findPppoeServerByInterface('vlan400');
+
+      expect(mockWrite).toHaveBeenCalledWith('/interface/pppoe-server/server/print');
+      expect(result).toEqual(
+        expect.objectContaining({ id: '*2', serviceName: 'pppoe-vlan400', defaultProfile: 'Sumtech-50Mbps' }),
+      );
+    });
+
+    it('devuelve null si ninguna interfaz coincide', async () => {
+      mockWrite.mockResolvedValue([{ '.id': '*1', interface: 'vlan100' }]);
+      const result = await client.findPppoeServerByInterface('vlan999');
+      expect(result).toBeNull();
+    });
+  });
+
+  describe('checkPackageUpdates (adelantado del Lote B)', () => {
+    it('dispara el chequeo y lee el estado desde /system/package/update/print', async () => {
+      mockWrite.mockImplementation((path: string) => {
+        if (path === '/system/package/update/check-for-updates') return Promise.resolve([]);
+        return Promise.resolve([
+          { channel: 'stable', 'installed-version': '7.12.1', 'latest-version': '7.15.3', status: 'New version is available' },
+        ]);
+      });
+
+      const result = await client.checkPackageUpdates();
+
+      expect(mockWrite).toHaveBeenCalledWith('/system/package/update/check-for-updates');
+      expect(mockWrite).toHaveBeenCalledWith('/system/package/update/print');
+      expect(result).toEqual({
+        channel: 'stable',
+        installedVersion: '7.12.1',
+        latestVersion: '7.15.3',
+        status: 'New version is available',
+        updateAvailable: true,
+      });
+    });
+
+    it('si el comando de chequeo falla (firmware viejo), igual lee el estado actual', async () => {
+      mockWrite.mockImplementation((path: string) => {
+        if (path === '/system/package/update/check-for-updates') return Promise.reject(new Error('no such command'));
+        return Promise.resolve([{ channel: 'stable', 'installed-version': '7.12.1' }]);
+      });
+
+      const result = await client.checkPackageUpdates();
+
+      expect(result.installedVersion).toBe('7.12.1');
+      expect(result.updateAvailable).toBe(false);
+    });
+  });
+
   describe('listNatRules (Lote A)', () => {
     it('mapea las reglas NAT desde /ip/firewall/nat/print', async () => {
       mockWrite.mockResolvedValue([
@@ -635,7 +712,6 @@ describe('RouterOsBinaryClient', () => {
       'ensureIpPool',
       'findDhcpServerNetworkByAddress',
       'ensureDhcpServerNetwork',
-      'findDhcpServerByInterface',
       'ensureDhcpServer',
       'findStaticLeaseByMac',
       'ensureStaticLease',
@@ -644,13 +720,11 @@ describe('RouterOsBinaryClient', () => {
       'ensureSimpleQueue',
       'setSimpleQueueDisabled',
       'ensureAcsAutoProvisioning',
-      'findPppoeServerByInterface',
       'ensurePppoeServer',
       'createBackup',
       'exportConfig',
       'readFileChunks',
       'deleteFile',
-      'checkPackageUpdates',
       'setInterfaceDisabled',
       'createIpPool',
       'updateIpPool',
@@ -668,8 +742,8 @@ describe('RouterOsBinaryClient', () => {
       expect(mockConnect).not.toHaveBeenCalled();
     });
 
-    it('cubre exactamente los 60 métodos de Lote B/C restantes (ni de más ni de menos) -- findNatRuleByComment/addFirewallNatRule ya se implementaron de verdad para RF-OLT-006', () => {
-      expect(unsupportedMethods).toHaveLength(60);
+    it('cubre exactamente los 57 métodos de Lote B/C restantes (ni de más ni de menos) -- findNatRuleByComment/addFirewallNatRule/findDhcpServerByInterface/findPppoeServerByInterface/checkPackageUpdates ya se implementaron de verdad', () => {
+      expect(unsupportedMethods).toHaveLength(57);
     });
   });
 });

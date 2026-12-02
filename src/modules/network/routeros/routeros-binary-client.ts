@@ -63,6 +63,9 @@ const DEFAULT_TIMEOUT_SEC = 8;
  * (RF-OLT-006) -- ese servicio construía su propio cliente REST a mano
  * (ignorando transportType) y fallaba con 400 contra cualquier nodo en
  * API Binaria; ahora usa RouterOsClientResolverService como todo lo demás.
+ * Mismo motivo se adelantaron findDhcpServerByInterface/
+ * findPppoeServerByInterface (los necesita getVlanServiceStatuses, pestaña
+ * "Perfiles PPP" del nodo) y checkPackageUpdates (widget de actualizaciones).
  * El resto de la interfaz (Lote B: creación/edición/borrado de VLANs, PPP,
  * DHCP, resto de firewall, rutas, colas, backups) lanza un error explícito
  * y tipado en vez de fallar en silencio o corromper datos -- es una
@@ -539,10 +542,15 @@ export class RouterOsBinaryClient implements RouterOsClientLike {
     throw this.unsupportedOperation('ensureDhcpServerNetwork');
   }
 
+  /** Adelantado del Lote B: reutiliza /ip/dhcp-server/print (ya implementado en listDhcpServers), filtrando por interfaz -- lo que necesita getVlanServiceStatuses(). */
   async findDhcpServerByInterface(
     interfaceName: string,
   ): Promise<{ id: string; name: string; addressPool?: string } | null> {
-    throw this.unsupportedOperation('findDhcpServerByInterface');
+    return this.withConnection(async (conn) => {
+      const results = await conn.write('/ip/dhcp-server/print');
+      const match = (Array.isArray(results) ? results : []).find((entry: any) => entry?.interface === interfaceName);
+      return match ? { id: match['.id'], name: match.name, addressPool: match['address-pool'] } : null;
+    });
   }
 
   async ensureDhcpServer(
@@ -591,8 +599,13 @@ export class RouterOsBinaryClient implements RouterOsClientLike {
     throw this.unsupportedOperation('ensureAcsAutoProvisioning');
   }
 
+  /** Adelantado del Lote B: reutiliza /interface/pppoe-server/server/print (ya implementado en listPppoeServers), filtrando por interfaz -- lo que necesita getVlanServiceStatuses(). */
   async findPppoeServerByInterface(interfaceName: string): Promise<RouterOsPppoeServer | null> {
-    throw this.unsupportedOperation('findPppoeServerByInterface');
+    return this.withConnection(async (conn) => {
+      const results = await conn.write('/interface/pppoe-server/server/print');
+      const match = (Array.isArray(results) ? results : []).find((entry: any) => entry?.interface === interfaceName);
+      return match ? this.mapPppoeServerEntry(match) : null;
+    });
   }
 
   async ensurePppoeServer(options: EnsurePppoeServerOptions): Promise<RouterOsPppoeServer> {
@@ -615,8 +628,23 @@ export class RouterOsBinaryClient implements RouterOsClientLike {
     throw this.unsupportedOperation('deleteFile');
   }
 
+  /** Adelantado del Lote B: dispara el chequeo y lee /system/package/update/print -- si el router no soporta el comando de chequeo (firmware viejo), igual se lee el estado actual. */
   async checkPackageUpdates(): Promise<RouterOsUpdateInfo> {
-    throw this.unsupportedOperation('checkPackageUpdates');
+    return this.withConnection(async (conn) => {
+      try {
+        await conn.write('/system/package/update/check-for-updates');
+      } catch {
+        // Se ignora -- el estado actual (si existe) se lee de todas formas abajo.
+      }
+      const results = await conn.write('/system/package/update/print');
+      const raw = (Array.isArray(results) ? results : [])[0] || {};
+      const installed = raw['installed-version'] || '';
+      const latest = raw['latest-version'] || installed;
+      const channel = raw.channel || 'stable';
+      const status = raw.status || 'Sin novedades';
+      const updateAvailable = Boolean(latest && installed && latest !== installed);
+      return { channel, installedVersion: installed, latestVersion: latest, status, updateAvailable };
+    });
   }
 
   async setInterfaceDisabled(nameOrId: string, disabled: boolean): Promise<void> {
