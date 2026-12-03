@@ -27,7 +27,8 @@ import { MigrateOnuDto } from './dto/migrate-onu.dto';
 import { ConfigureOnuWanDto } from './dto/configure-onu-wan.dto';
 import { OnuOmciWanProfileDto } from './dto/onu-omci-wan-profile.dto';
 import { RetryOnuWanDto } from './dto/retry-onu-wan.dto';
-import { BatchTr069AcsDto } from './dto/batch-tr069-acs.dto';
+import { CreateOnuAcsBatchDto } from './dto/batch-tr069-acs.dto';
+import { OnuAcsBatchService } from './services/onu-acs-batch.service';
 import { UpdateOnuOltInfoDto } from './dto/update-onu-olt-info.dto';
 import { StaffChangeWifiCredentialsDto } from '../genieacs/dto/staff-change-wifi-credentials.dto';
 
@@ -35,7 +36,11 @@ import { StaffChangeWifiCredentialsDto } from '../genieacs/dto/staff-change-wifi
 @UseGuards(AuthGuard, RolesGuard, SaasFeatureGuard, OltPermissionGuard)
 @RequireFeature('OLT')
 export class OnuController {
-  constructor(private readonly onuService: OnuManagementService, private readonly tr069: OnuTr069OperationsService) { }
+  constructor(
+    private readonly onuService: OnuManagementService,
+    private readonly tr069: OnuTr069OperationsService,
+    private readonly acsBatchService: OnuAcsBatchService,
+  ) { }
 
   /**
    * Bandeja de entrada de ONUs sin configurar descubiertas (RF-OLT-014).
@@ -80,17 +85,31 @@ export class OnuController {
   }
 
   /**
-   * Actualización masiva (1 a N) del puntero ACS TR-069.
-   * Ejecuta la reconfiguración agrupada por OLT optimizando las sesiones Telnet.
+   * Encola la actualización masiva (1 a N, manual o "todas las que coinciden
+   * con este filtro") del puntero ACS TR-069 como trabajo en segundo plano --
+   * devuelve de inmediato (status QUEUED), nunca procesa sincrónicamente
+   * dentro de esta petición. Con cientos de ONUs en varias OLTs, el
+   * procesamiento real (una sesión Telnet secuencial por OLT) puede tardar
+   * minutos; ver OnuAcsBatchProcessor y el informe "Seleccionar todo, a
+   * medias" (2026-12-03).
    */
   @Post('batch-tr069-acs')
   @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
   @RequireOltAction('OPERATE')
-  async batchUpdateTr069AcsUrl(
-    @Body() dto: BatchTr069AcsDto,
+  async createAcsBatch(
+    @Body() dto: CreateOnuAcsBatchDto,
     @Req() req: any,
   ) {
-    return this.onuService.batchUpdateTr069AcsUrl(dto, req.user?.id);
+    const batch = await this.acsBatchService.create(dto, req.user?.id);
+    return { batchId: batch.id, status: batch.status, totalItems: batch.totalItems };
+  }
+
+  /** Progreso/resultado del batch -- consultado por polling desde BatchUpdateAcsModal mientras status es QUEUED/PROCESSING. */
+  @Get('batch-tr069-acs/:batchId')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
+  @RequireOltAction('VIEW')
+  async getAcsBatchStatus(@Param('batchId') batchId: string) {
+    return this.acsBatchService.getStatus(batchId);
   }
 
   /**

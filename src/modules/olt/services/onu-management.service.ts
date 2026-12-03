@@ -4,7 +4,7 @@ import { Tr069Result, initialTr069Result, evidence } from '../ports/tr069-provis
 import { validateTr069Input } from '../drivers/zte-c320-tr069-state';
 import { redactOltCli } from '../utils/redact-olt-cli';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThanOrEqual, Not, In } from 'typeorm';
+import { Repository, MoreThanOrEqual, Not, In, SelectQueryBuilder } from 'typeorm';
 import { findFirstFreeOnuId } from '../drivers/zte-c320-parsers';
 import { OnuEntity } from '../entities/onu.entity';
 import { OnuServiceConfigEntity } from '../entities/onu-service-config.entity';
@@ -201,6 +201,35 @@ export class OnuManagementService {
       .skip(skip)
       .take(limit);
 
+    this.applyOnuListFilters(qb, dto);
+
+    // Entidad cruda (serialNumber/mac/onuIndex/ponInterface/onuType/rxPowerDbm/
+    // contract.client/...) dentro de `data` -- NO mapear cada fila a una forma
+    // "limpia": la tabla "ONUs / Fibra" de /dashboard/red (fetchAllOnus en
+    // red/page.tsx) depende de estos nombres exactos desde antes de este
+    // método existir. El selector de ONU de ConfigureNetworkAccessModal (el
+    // otro consumidor de este mismo endpoint) lee estos mismos nombres crudos
+    // -- no renombrar los campos de cada fila sin verificar AMBOS consumidores
+    // primero (ver git blame de este bloque: una mapeada "forma limpia" aquí
+    // rompió esa tabla en silencio). El propio SOBRE {data,total,...} sí es
+    // nuevo (paginación) -- ambos consumidores ya fueron actualizados para
+    // leer `res.data.data` en vez de `res.data` directamente.
+    const [data, total] = await qb.getManyAndCount();
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  /**
+   * Mismas condiciones de filtro que `findAll` (oltId/status/search) --
+   * extraído para que `findAllIds` (abajo) no pueda desincronizarse del
+   * filtro real que ve el operador en la tabla "ONUs Aprovisionadas". Opera
+   * sobre un QueryBuilder ya armado por el caller (cada uno decide qué joins
+   * necesita: `findAll` selecciona las entidades completas, `findAllIds` solo
+   * necesita los alias para el WHERE, sin hidratar columnas).
+   */
+  private applyOnuListFilters(
+    qb: SelectQueryBuilder<OnuEntity>,
+    dto?: { oltId?: string; status?: string; search?: string },
+  ): void {
     if (dto?.oltId) {
       qb.andWhere('onu.oltId = :oltId', { oltId: dto.oltId });
     }
@@ -255,20 +284,30 @@ export class OnuManagementService {
         );
       }
     }
+  }
 
-    // Entidad cruda (serialNumber/mac/onuIndex/ponInterface/onuType/rxPowerDbm/
-    // contract.client/...) dentro de `data` -- NO mapear cada fila a una forma
-    // "limpia": la tabla "ONUs / Fibra" de /dashboard/red (fetchAllOnus en
-    // red/page.tsx) depende de estos nombres exactos desde antes de este
-    // método existir. El selector de ONU de ConfigureNetworkAccessModal (el
-    // otro consumidor de este mismo endpoint) lee estos mismos nombres crudos
-    // -- no renombrar los campos de cada fila sin verificar AMBOS consumidores
-    // primero (ver git blame de este bloque: una mapeada "forma limpia" aquí
-    // rompió esa tabla en silencio). El propio SOBRE {data,total,...} sí es
-    // nuevo (paginación) -- ambos consumidores ya fueron actualizados para
-    // leer `res.data.data` en vez de `res.data` directamente.
-    const [data, total] = await qb.getManyAndCount();
-    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  /**
+   * Resuelve TODOS los IDs que coinciden con el filtro (sin paginar) -- lo
+   * usa `OnuAcsBatchService` para "seleccionar todas las que coinciden con
+   * este filtro" en la migración masiva de ACS (bug real reportado
+   * 2026-12-03: el checkbox de cabecera de la tabla solo podía seleccionar
+   * las 20 ONUs ya cargadas en la página visible, nunca el total real de la
+   * OLT). Mismas condiciones que `findAll`, pero sin paginar ni hidratar las
+   * entidades completas -- con cientos de ONUs esto es una sola query barata
+   * en vez de materializar cientos de objetos completos en memoria.
+   */
+  async findAllIds(dto?: { oltId?: string; status?: string; search?: string }): Promise<string[]> {
+    const qb = this.onuRepository
+      .createQueryBuilder('onu')
+      .leftJoin('onu.olt', 'olt')
+      .leftJoin('onu.ponInterface', 'poninterface')
+      .leftJoin('onu.onuType', 'onutype')
+      .leftJoin('onu.contract', 'contract')
+      .leftJoin('contract.client', 'client')
+      .select('onu.id', 'id');
+    this.applyOnuListFilters(qb, dto);
+    const rows = await qb.getRawMany<{ id: string }>();
+    return rows.map((r) => r.id);
   }
 
   async findById(id: string) {
@@ -1995,7 +2034,19 @@ export class OnuManagementService {
    * Agrupa las ONUs por OLT para reutilizar una única sesión Telnet por chasis,
    * reduciendo drásticamente el tiempo de ejecución y evitando bloqueos repetitivos.
    */
-  async batchUpdateTr069AcsUrl(dto: BatchTr069AcsDto, actorUserId?: string) {
+  /**
+   * `onGroupComplete` es opcional: lo usa `OnuAcsBatchProcessor` (worker de
+   * BullMQ) para persistir progreso incremental en `net.onu_acs_batches`
+   * después de cada OLT procesada -- esta llamada puede tardar minutos con
+   * cientos de ONUs en varias OLTs (una sesión Telnet secuencial por OLT), así
+   * que sin este gancho no había forma de saber qué se alcanzó a aplicar si
+   * el proceso se interrumpía a mitad de camino.
+   */
+  async batchUpdateTr069AcsUrl(
+    dto: BatchTr069AcsDto,
+    actorUserId?: string,
+    onGroupComplete?: (processedSoFar: number, total: number, groupResults: BatchTr069AcsItemOutput[]) => Promise<void>,
+  ) {
     if (!dto.onuIds || dto.onuIds.length === 0) {
       throw new BadRequestException('Debe seleccionar al menos una ONU.');
     }
@@ -2217,6 +2268,10 @@ export class OnuManagementService {
           acsUrl,
         },
       });
+
+      if (onGroupComplete) {
+        await onGroupComplete(results.length, requestedIds.length, oltBatchResult.results);
+      }
     }
 
     return {

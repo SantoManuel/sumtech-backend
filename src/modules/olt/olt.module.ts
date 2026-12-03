@@ -45,6 +45,10 @@ import { OltNatManagerService } from './services/olt-nat-manager.service';
 import { OnuWanOperationEntity } from './entities/onu-wan-operation.entity';
 import { OnuWanProvisioningService } from './services/onu-wan-provisioning.service';
 import { OnuManagementService } from './services/onu-management.service';
+import { OnuAcsBatchEntity } from './entities/onu-acs-batch.entity';
+import { OnuAcsBatchService, ONU_ACS_BATCH_QUEUE } from './services/onu-acs-batch.service';
+import { OnuAcsBatchProcessor } from './services/onu-acs-batch.processor';
+import { OnuAcsBatchRecoveryService } from './services/onu-acs-batch-recovery.service';
 import { OnuCpeSyncReconciliationService } from './services/onu-cpe-sync-reconciliation.service';
 import { OltPartialOperationService } from './services/olt-partial-operation.service';
 import { OltMonitoringService } from './services/olt-monitoring.service';
@@ -61,9 +65,10 @@ import { MiddlewareConsumer, NestModule } from '@nestjs/common';
 
 @Module({
   imports: [
-    BullModule.registerQueue({ name: TR069_QUEUE }),
+    BullModule.registerQueue({ name: TR069_QUEUE }, { name: ONU_ACS_BATCH_QUEUE }),
     TenantTypeOrmModule.forFeature([
       OltEntity,
+      OnuAcsBatchEntity,
       OltRolePermissionEntity,
       OltInterfaceEntity,
       VlanEntity,
@@ -105,6 +110,9 @@ import { MiddlewareConsumer, NestModule } from '@nestjs/common';
     OltConnectionResolverService,
     OltNatManagerService,
     OnuManagementService,
+    OnuAcsBatchService,
+    OnuAcsBatchProcessor,
+    OnuAcsBatchRecoveryService,
     OnuWanProvisioningService,
     OnuCpeSyncReconciliationService,
     OltPartialOperationService,

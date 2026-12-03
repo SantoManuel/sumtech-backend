@@ -94,12 +94,15 @@ describe('OnuManagementService', () => {
     };
     onuQueryBuilder = {
       leftJoinAndSelect: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       skip: jest.fn().mockReturnThis(),
       take: jest.fn().mockReturnThis(),
       getMany: jest.fn().mockResolvedValue([mockOnu]),
       getManyAndCount: jest.fn().mockResolvedValue([[mockOnu], 1]),
+      getRawMany: jest.fn().mockResolvedValue([{ id: mockOnu.id }]),
     };
     onuRepo.createQueryBuilder.mockReturnValue(onuQueryBuilder);
 
@@ -391,6 +394,38 @@ describe('OnuManagementService', () => {
       const searchCall = onuQueryBuilder.andWhere.mock.calls.find(([sql]: [string]) => sql.includes('ILIKE'));
       const [searchSql] = searchCall;
       expect(searchSql).not.toMatch(/\bmodelName\b/);
+    });
+  });
+
+  // Regresión (2026-12-03): "seleccionar todas las ONUs" en la pestaña
+  // Aprovisionadas solo marcaba las 20 de la página visible, nunca el total
+  // real de la OLT -- findAllIds() resuelve TODOS los IDs que coinciden con
+  // el mismo filtro que ve el operador, sin paginar.
+  describe('findAllIds', () => {
+    it('devuelve solo los IDs (sin hidratar las entidades completas), vía getRawMany', async () => {
+      onuQueryBuilder.getRawMany.mockResolvedValue([{ id: 'onu-1' }, { id: 'onu-2' }]);
+
+      const ids = await service.findAllIds();
+
+      expect(ids).toEqual(['onu-1', 'onu-2']);
+      expect(onuQueryBuilder.select).toHaveBeenCalledWith('onu.id', 'id');
+    });
+
+    it('aplica exactamente el mismo filtro de oltId/status/search que findAll (misma función interna)', async () => {
+      await service.findAllIds({ oltId: 'olt-1', status: 'ACTIVE,BLOCKED' });
+
+      expect(onuQueryBuilder.andWhere).toHaveBeenCalledWith('onu.oltId = :oltId', { oltId: 'olt-1' });
+      expect(onuQueryBuilder.andWhere).toHaveBeenCalledWith('onu.status IN (:...statuses)', {
+        statuses: ['ACTIVE', 'BLOCKED'],
+      });
+    });
+
+    it('usa leftJoin (no leftJoinAndSelect) -- no hace falta hidratar olt/contract/client para resolver solo IDs', async () => {
+      await service.findAllIds({ search: 'Juan' });
+
+      expect(onuQueryBuilder.leftJoin).toHaveBeenCalledWith('onu.olt', 'olt');
+      expect(onuQueryBuilder.leftJoin).toHaveBeenCalledWith('onu.contract', 'contract');
+      expect(onuQueryBuilder.leftJoinAndSelect).not.toHaveBeenCalled();
     });
   });
 
@@ -1997,6 +2032,34 @@ describe('OnuManagementService', () => {
       expect(configRepo.save).toHaveBeenCalledTimes(2);
       expect(deviceOperationLogger.logEvent).toHaveBeenCalledWith(
         expect.objectContaining({ eventType: 'PROVISION', status: 'SUCCESS' }),
+      );
+    });
+
+    it('invoca onGroupComplete después de cada OLT procesada, con el progreso acumulado -- lo usa OnuAcsBatchProcessor para persistir progreso incremental en Postgres', async () => {
+      onuRepo.find.mockResolvedValue([mockOnu1, mockOnu2]);
+      zteDriver.batchUpdateTr069AcsUrl.mockResolvedValue({
+        ok: true,
+        total: 2,
+        successful: 2,
+        failed: 0,
+        results: [
+          { onuId: 'onu-1', serialNumber: 'ZTEG11111111', onuInterface: 'gpon-onu_1/1/1:1', ok: true },
+          { onuId: 'onu-2', serialNumber: 'ZTEG22222222', onuInterface: 'gpon-onu_1/1/1:2', ok: true },
+        ],
+      });
+      const onGroupComplete = jest.fn().mockResolvedValue(undefined);
+
+      await service.batchUpdateTr069AcsUrl(
+        { onuIds: ['onu-1', 'onu-2'], customAcs: { acsUrl: 'http://10.69.69.1:14501' } },
+        undefined,
+        onGroupComplete,
+      );
+
+      expect(onGroupComplete).toHaveBeenCalledTimes(1);
+      expect(onGroupComplete).toHaveBeenCalledWith(
+        2,
+        2,
+        expect.arrayContaining([expect.objectContaining({ onuId: 'onu-1', ok: true })]),
       );
     });
 
