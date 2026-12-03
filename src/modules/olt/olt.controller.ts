@@ -298,7 +298,7 @@ export class OltController {
   /** Da de alta en Sumtech un perfil TCONT descubierto por /speed-profiles/scan -- no escribe nada en la OLT, ya existía. */
   @Post('speed-profiles/import')
   @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
-  async importDiscoveredSpeedProfile(@Body() body: { name: string; speedKbps: number }) {
+  async importDiscoveredSpeedProfile(@Body() body: { name: string; speedKbps: number; vendor?: string }) {
     return this.catalogsService.importDiscoveredSpeedProfile(body);
   }
 

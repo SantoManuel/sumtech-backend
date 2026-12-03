@@ -688,7 +688,7 @@ export class OltCatalogsService {
    * admin puede ajustarla después desde el formulario de edición.
    */
   async importDiscoveredSpeedProfile(
-    discovered: { name: string; speedKbps: number },
+    discovered: { name: string; speedKbps: number; vendor?: string },
   ): Promise<OltSpeedProfileEntity> {
     const existingByTcont = await this.speedProfileRepository.findOneBy({ vendorTcontProfile: discovered.name });
     if (existingByTcont) {
@@ -717,6 +717,11 @@ export class OltCatalogsService {
       // (bug real confirmado en producción, 2026-10-22: los ~40 perfiles
       // "SMARTOLT-*-UP" importados así nunca tuvieron traffic-profile).
       vendorTrafficProfile: `TRAFFIC-${Math.round(discovered.speedKbps / 1024)}M`,
+      // Se importa escaneando una OLT puntual (ver scanRealSpeedProfiles) --
+      // su fabricante ya se conoce en ese momento, así que queda escopeado
+      // desde el alta (ver vendor en OltSpeedProfileEntity) en vez de nacer
+      // genérico y mezclarse con perfiles de otros fabricantes después.
+      vendor: discovered.vendor || null,
     });
     return this.speedProfileRepository.save(profile);
   }
