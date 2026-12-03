@@ -31,6 +31,12 @@ export class CreateOltSpeedProfileDto {
   @Length(1, 100)
   vendorTrafficProfile?: string;
 
+  /** Fabricante de OLT (ej. "ZTE", "Huawei") al que aplica este perfil. Omitido = genérico, compatible con cualquier fabricante. */
+  @IsOptional()
+  @IsString()
+  @Length(2, 50)
+  vendor?: string;
+
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
@@ -68,6 +74,12 @@ export class UpdateOltSpeedProfileDto {
   @IsString()
   @Length(1, 100)
   vendorTrafficProfile?: string;
+
+  /** Fabricante de OLT (ej. "ZTE", "Huawei") al que aplica este perfil. null limpia el campo (vuelve a genérico). */
+  @IsOptional()
+  @IsString()
+  @Length(2, 50)
+  vendor?: string | null;
 
   @IsOptional()
   @IsBoolean()

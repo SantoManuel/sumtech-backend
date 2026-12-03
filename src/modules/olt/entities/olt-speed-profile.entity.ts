@@ -29,6 +29,16 @@ export class OltSpeedProfileEntity {
   @Column({ name: 'vendor_traffic_profile', type: 'varchar', length: 100, nullable: true })
   vendorTrafficProfile?: string;
 
+  /**
+   * Fabricante de OLT al que pertenece este perfil (ej. "ZTE", "Huawei").
+   * NULL = perfil genérico, compatible con cualquier fabricante (dato
+   * heredado). Sin esto, getOltProfilesCatalog() no podía filtrar su
+   * catálogo de respaldo por fabricante -- mezclaba TCONT/Traffic de
+   * OLTs de fabricantes distintos cuando el descubrimiento en vivo fallaba.
+   */
+  @Column({ type: 'varchar', length: 50, nullable: true })
+  vendor?: string | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 

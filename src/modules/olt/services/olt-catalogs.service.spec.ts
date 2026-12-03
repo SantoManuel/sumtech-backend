@@ -1108,6 +1108,27 @@ describe('OltCatalogsService', () => {
       expect(catalog.tcontProfiles[0].name).toBe('SMARTOLT-100M-UP');
       expect(catalog.trafficProfiles[0].name).toBe('TRAFFIC-108M');
     });
+
+    it('regresión (perfiles mezclados, OLT Azua-Centro): el catálogo de respaldo NUNCA debe incluir perfiles de OTRO fabricante, solo los genéricos (vendor null) y los del mismo fabricante que la OLT', async () => {
+      oltRepo.findOneBy.mockResolvedValue(mockOlt); // vendor: 'ZTE'
+      driverRegistry.resolve.mockReturnValue({}); // sin descubrimiento en vivo -> fuerza el fallback
+      connectionResolver.resolve.mockResolvedValue({ host: '10.0.0.1' });
+      speedProfileRepo.find.mockResolvedValue([
+        { id: 'sp-zte', name: '100M ZTE', vendor: 'ZTE', vendorTcontProfile: 'SMARTOLT-100M-UP', vendorTrafficProfile: 'TRAFFIC-108M' },
+        { id: 'sp-huawei', name: '100M Huawei', vendor: 'Huawei', vendorTcontProfile: 'HUAWEI-TCONT-100M', vendorTrafficProfile: 'HUAWEI-TRAFFIC-100M' },
+        { id: 'sp-generico', name: '50M genérico', vendorTcontProfile: 'TCONT-50M', vendorTrafficProfile: 'TRAFFIC-50M' },
+      ]);
+
+      const catalog = await service.getOltProfilesCatalog('olt-zte-1');
+
+      const tcontNames = catalog.tcontProfiles.map((p) => p.name);
+      const trafficNames = catalog.trafficProfiles.map((p) => p.name);
+      expect(tcontNames).toEqual(['SMARTOLT-100M-UP', 'TCONT-50M']);
+      expect(trafficNames).toEqual(['TRAFFIC-108M', 'TRAFFIC-50M']);
+      expect(tcontNames).not.toContain('HUAWEI-TCONT-100M');
+      expect(trafficNames).not.toContain('HUAWEI-TRAFFIC-100M');
+      expect(catalog.catalogProfiles.map((p: any) => p.id)).toEqual(['sp-zte', 'sp-generico']);
+    });
   });
 
   describe('getOltOnuTypesCatalog -- decisión de negocio (2026-11-07, caso real OLT_AZUA_CENTRO_C300): los tipos para autorizar SOLO pueden venir de la OLT real, nunca del catálogo genérico de Sumtech', () => {

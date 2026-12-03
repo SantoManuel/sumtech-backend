@@ -2976,6 +2976,16 @@ export class OnuManagementService {
 
     if (dto.speedProfileId) {
       const profile = await this.speedProfileRepository.findOneBy({ id: dto.speedProfileId });
+      // Defensa en profundidad (bug real: perfiles mezclados entre OLTs/
+      // fabricantes en el catálogo de respaldo, ver getOltProfilesCatalog):
+      // aunque el catálogo que alimenta el modal ya viene escopeado por
+      // fabricante, esto cierra el hueco igual si el frontend regresiona o
+      // si se llama a la API directo con un speedProfileId de otro fabricante.
+      if (profile?.vendor && profile.vendor !== onu.olt.vendor) {
+        throw new BadRequestException(
+          `El perfil de velocidad "${profile.name}" es para OLTs ${profile.vendor}, no ${onu.olt.vendor} (esta OLT). Elige un perfil compatible con esta OLT.`,
+        );
+      }
       if (profile) {
         if (!tcontProfile) tcontProfile = profile.vendorTcontProfile || undefined;
         if (!trafficProfile) {

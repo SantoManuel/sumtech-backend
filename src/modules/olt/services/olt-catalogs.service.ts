@@ -486,6 +486,7 @@ export class OltCatalogsService {
     if (dto.upKbps !== undefined) profile.upKbps = dto.upKbps;
     if (dto.vendorTcontProfile !== undefined) profile.vendorTcontProfile = dto.vendorTcontProfile;
     if (dto.vendorTrafficProfile !== undefined) profile.vendorTrafficProfile = dto.vendorTrafficProfile;
+    if (dto.vendor !== undefined) profile.vendor = dto.vendor;
     if (dto.isActive !== undefined) profile.isActive = dto.isActive;
 
     return this.speedProfileRepository.save(profile);
@@ -590,7 +591,16 @@ export class OltCatalogsService {
     const olt = await this.oltRepository.findOneBy({ id: oltId });
     if (!olt) throw new NotFoundException('OLT no encontrada.');
 
-    const catalogProfiles = await this.findAllSpeedProfiles();
+    // Escopado por fabricante -- un perfil con `vendor` fijado solo aplica a
+    // OLTs de ESE fabricante (el nombre/semántica de un TCONT es del CLI del
+    // fabricante, no de la unidad física: una ISP con varias OLTs del mismo
+    // fabricante reutiliza legítimamente el mismo perfil entre todas ellas).
+    // `vendor` nulo = perfil genérico heredado, compatible con cualquier
+    // fabricante. Sin este filtro, el catálogo de respaldo (cuando la OLT no
+    // responde al descubrimiento en vivo) mezclaba perfiles de TODOS los
+    // fabricantes del tenant -- bug real reportado en esta OLT (Azua-Centro).
+    const allProfiles = await this.findAllSpeedProfiles();
+    const catalogProfiles = allProfiles.filter((p) => !p.vendor || p.vendor === olt.vendor);
 
     let tcontProfiles: Array<{ name: string; type?: number; speedKbps?: number }> = [];
     let trafficProfiles: Array<{ name: string; downKbps?: number }> = [];
