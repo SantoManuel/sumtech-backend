@@ -110,7 +110,16 @@ export async function ensureTr069TransportWithSession(
 
   for (const cmd of commands) {
     if (cmd === 'configure terminal') {
-      await runPaced(cmd);
+      const output = await runPaced(cmd);
+      // A diferencia de los demás comandos de este bucle, el resultado de
+      // "configure terminal" no se verificaba (bug real confirmado por
+      // revisión de código, 2026-12-03): si la OLT lo rechazaba tras el
+      // reintento de glitch, el resto del bloque igual se enviaba completo
+      // como si ya estuviera en modo configuración, cuando en realidad
+      // nunca se entró a ese sub-modo.
+      if (isOltErrorResponse(output) && !isAlreadyAppliedResponse(output)) {
+        throw new Error(`La OLT rechazó "${cmd}": ${output.trim()}`);
+      }
       // Configuración de DHCP Snooping en la OLT para la VLAN de gestión TR-069 (best-effort)
       try {
         await session.executeCommand('ip dhcp snooping enable');
@@ -326,11 +335,17 @@ export async function applyTr069ManagementWithSession(
       result.warning = warnings.join(' | ');
     }
   } catch (err: any) {
+    // Mismo saneo que batchUpdateTr069AcsUrl (ver redactOltCli más abajo en
+    // este archivo) -- bug real confirmado por revisión de código,
+    // 2026-12-03: este catch nunca lo aplicaba, así que un error que
+    // incluyera la contraseña ACS (ej. eco de un timeout de Telnet a mitad
+    // del comando "tr069-mgmt ... password ...") se devolvía en texto plano.
+    const safeMessage = redactOltCli(err.message, [config.tr069AcsPassword, config.tr069AcsUsername]);
     result.ok = false;
     result.status = 'failed';
-    result.error = err.message;
+    result.error = safeMessage;
     result.configurationStatus = 'failed';
-    result.evidence.configuration = evidence('failed', result.stage, err.message);
+    result.evidence.configuration = evidence('failed', result.stage, safeMessage);
   } finally {
     result.durationMs = Date.now() - started;
   }
@@ -387,11 +402,13 @@ export async function updateTr069AcsUrlWithSession(
     result.evidence.configuration = evidence('confirmed', 'cli');
     result.evidence.persistence = evidence('confirmed', 'write');
   } catch (err: any) {
+    // Mismo saneo que applyTr069ManagementWithSession -- ver nota arriba.
+    const safeMessage = redactOltCli(err.message, [config.tr069AcsPassword, config.tr069AcsUsername]);
     result.ok = false;
     result.status = 'failed';
-    result.error = err.message;
+    result.error = safeMessage;
     result.configurationStatus = 'failed';
-    result.evidence.configuration = evidence('failed', result.stage, err.message);
+    result.evidence.configuration = evidence('failed', result.stage, safeMessage);
   } finally {
     result.durationMs = Date.now() - started;
   }

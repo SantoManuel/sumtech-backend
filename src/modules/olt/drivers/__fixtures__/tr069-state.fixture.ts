@@ -9,7 +9,10 @@ export function tr069Snapshot(vlan?: number, acs = tr069Input.tr069Url): string 
     'interface gpon-olt_1/2/15', 'onu 1 type TEST-ONU sn TEST00000001', '!',
     'interface gpon-onu_1/2/15:1', 'tcont 1 profile INTERNET', 'gemport 1 tcont 1',
     'service-port 1 vport 1 user-vlan 400 vlan 400',
-    ...(vlan ? ['tcont 2 profile SMARTOLT-VOIPMNG-10M', 'gemport 2 tcont 2', `service-port 2 vport 2 user-vlan ${vlan} vlan ${vlan}`] : []), '!',
+    // "gemport 2 traffic-limit downstream" restaurado en generateTr069TransportScript()
+    // (ver commit 053ee8f, 2026-11-04) -- este snapshot se había quedado
+    // desactualizado, haciendo que "ya aplicado" nunca coincidiera de verdad.
+    ...(vlan ? ['tcont 2 profile SMARTOLT-VOIPMNG-10M', 'gemport 2 tcont 2', 'gemport 2 traffic-limit downstream SMARTOLT-VOIPMNG-10M', `service-port 2 vport 2 user-vlan ${vlan} vlan ${vlan}`] : []), '!',
     ...(vlan ? ['pon-onu-mng gpon-onu_1/2/15:1', 'flow 2 switch switch_0/1',
       'flow mode 2 tag-filter vlan-filter untag-filter discard', `flow 2 pri 2 vlan ${vlan}`, 'gemport 2 flow 2',
       'switchport-bind switch_0/1 iphost 2', 'switchport-bind switch_0/1 veip 1', 'ip-host 2 dhcp-enable enable ping-response enable traceroute-response enable',

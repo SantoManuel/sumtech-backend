@@ -134,7 +134,11 @@ describe('DGII e-CF 45, Firma Digital XMLDSig y Código QR (Verificación Integr
       // Garantía de 0 drift: el parámetro fechafirma debe ser idéntico al nodo FechaHoraFirma del XML
       const fechaFirmaEnc = encodeURIComponent(meta.fechaHoraFirma);
       expect(qrUrl).toContain(`fechafirma=${fechaFirmaEnc}`);
-      expect(qrUrl).toContain(`codigoseguridad=${securityCode}`);
+      // El código de seguridad es base64-like y puede contener '/', '+' o '=' --
+      // buildQrUrlFromSignedXml lo codifica con encodeURIComponent (correcto,
+      // es obligatorio en una query string), así que la aserción debe comparar
+      // contra la forma codificada, igual que ya hace fechafirma arriba.
+      expect(qrUrl).toContain(`codigoseguridad=${encodeURIComponent(securityCode)}`);
     });
   });
 });
