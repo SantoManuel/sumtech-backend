@@ -10,6 +10,7 @@ import { InvoiceGeneratedEvent } from './events/invoice-generated.event';
 import { TenantIteratorService } from '../../common/tenancy/tenant-iterator.service';
 import { TaxCalculationService } from './tax-calculation.service';
 import { BillingSettingsEntity } from './entities/billing-settings.entity';
+import { roundHalfUp } from '../../common/utils/currency-rounding.util';
 import {
   daysBetween,
   daysInMonth,
@@ -129,7 +130,7 @@ export class BillingCycleService {
       subtotal,
       plan,
     });
-    const grandTotal = Number((subtotal + itbisTotal + cdtAmount + iscAmount).toFixed(2));
+    const grandTotal = roundHalfUp(subtotal + itbisTotal + cdtAmount + iscAmount);
     const periodLabel = new Date(year, month, 1).toLocaleDateString('es-DO', {
       month: 'long',
       year: 'numeric',
@@ -216,13 +217,13 @@ export class BillingCycleService {
     const isProrated = effectiveDaysUsed < cycleDays;
 
     const monthlyPrice = Number(plan.monthlyPrice);
-    const subtotal = Number(((monthlyPrice / cycleDays) * effectiveDaysUsed).toFixed(2));
+    const subtotal = roundHalfUp((monthlyPrice / cycleDays) * effectiveDaysUsed);
     const { itbisAmount: itbisTotal, cdtAmount, iscAmount } = this.taxCalculationService.calculateTaxes({
       itemType: 'PLAN_SUBSCRIPTION',
       subtotal,
       plan,
     });
-    const grandTotal = Number((subtotal + itbisTotal + cdtAmount + iscAmount).toFixed(2));
+    const grandTotal = roundHalfUp(subtotal + itbisTotal + cdtAmount + iscAmount);
     const periodLabel = new Date(year, month, 1).toLocaleDateString('es-DO', {
       month: 'long',
       year: 'numeric',

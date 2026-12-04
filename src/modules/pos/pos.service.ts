@@ -29,6 +29,7 @@ import { SaleConfirmedEvent } from './events/sale-confirmed.event';
 import { SystemEvents } from '../../common/enums/system-events.enum';
 import { isOpenInvoiceStatus } from '../invoicing/invoice-status.util';
 import { Role } from '../../common/enums/role.enum';
+import { roundHalfUp } from '../../common/utils/currency-rounding.util';
 
 @Injectable()
 export class PosService {
@@ -188,9 +189,9 @@ export class PosService {
         });
         details.push(detail);
       }
-      itbisTotal = Number(itbisTotal.toFixed(2));
-      cdtTotal = Number(cdtTotal.toFixed(2));
-      iscTotal = Number(iscTotal.toFixed(2));
+      itbisTotal = roundHalfUp(itbisTotal);
+      cdtTotal = roundHalfUp(cdtTotal);
+      iscTotal = roundHalfUp(iscTotal);
 
       let discount = 0;
       const discountType: 'FIXED' | 'PERCENTAGE' = dto.discountType || 'FIXED';
@@ -198,7 +199,7 @@ export class PosService {
 
       if (dto.discountType === 'PERCENTAGE' && dto.discountPercentage !== undefined) {
         discountPercentage = Number(dto.discountPercentage);
-        discount = Number(((subtotal * discountPercentage) / 100).toFixed(2));
+        discount = roundHalfUp((subtotal * discountPercentage) / 100);
       } else if (dto.discountAmount) {
         discount = Number(dto.discountAmount);
       }
@@ -216,7 +217,7 @@ export class PosService {
         });
       }
 
-      const grandTotal = Math.max(0, Number((subtotal + itbisTotal + cdtTotal + iscTotal - discount).toFixed(2)));
+      const grandTotal = Math.max(0, roundHalfUp(subtotal + itbisTotal + cdtTotal + iscTotal - discount));
 
       // 4. Crear Venta
       const sale = queryRunner.manager.getRepository(SaleEntity).create({
@@ -371,7 +372,7 @@ export class PosService {
 
       if (discountType === 'PERCENTAGE' && dto.discount.percentage !== undefined) {
         discountPercentage = Number(dto.discount.percentage);
-        targetInvoiceDiscount = Number(((invoiceSubtotal * discountPercentage) / 100).toFixed(2));
+        targetInvoiceDiscount = roundHalfUp((invoiceSubtotal * discountPercentage) / 100);
       } else if (dto.discount.amount) {
         targetInvoiceDiscount = Number(dto.discount.amount);
       }
@@ -410,7 +411,7 @@ export class PosService {
         // que la factura impresa y el e-CF los reflejen (antes se perdían).
         const cdtNum = Number(invoice.cdtAmount || 0);
         const iscNum = Number(invoice.iscAmount || 0);
-        const currentGrandTotal = Math.max(0, Number((subtotalNum + itbisNum + cdtNum + iscNum - currentDiscount).toFixed(2)));
+        const currentGrandTotal = Math.max(0, roundHalfUp(subtotalNum + itbisNum + cdtNum + iscNum - currentDiscount));
 
         const detail = queryRunner.manager.getRepository(SaleDetailEntity).create({
           itemType: 'PLAN_SUBSCRIPTION',
@@ -490,7 +491,7 @@ export class PosService {
           itbisTotal: feeItbis,
           cdtAmount: feeCdt,
           iscTotal: feeIsc,
-          grandTotal: Number((feeAmount + feeItbis + feeCdt + feeIsc).toFixed(2)),
+          grandTotal: roundHalfUp(feeAmount + feeItbis + feeCdt + feeIsc),
           paymentMethod: dto.paymentMethod,
           status: 'PAID',
           notes: dto.notes,

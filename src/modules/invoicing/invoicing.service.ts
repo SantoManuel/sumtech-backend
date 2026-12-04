@@ -28,6 +28,7 @@ import { PdfGeneratorService } from '../printing/pdf-generator.service';
 import { InvoiceReceiptMetadata } from '../printing/pdf-generator.types';
 import { CompanyService } from '../company/company.service';
 import { isOpenInvoiceStatus, OPEN_INVOICE_STATUSES } from './invoice-status.util';
+import { roundHalfUp } from '../../common/utils/currency-rounding.util';
 import { BillingSettingsEntity } from '../billing/entities/billing-settings.entity';
 import { formatDateDgii, dateKeyDgii } from '../../common/utils/dgii-date.util';
 import { MinioStorageService } from '../storage/minio-storage.service';
@@ -1685,8 +1686,8 @@ export class InvoicingService {
     }
 
     const isExempt = dto.ncfType === 'E32' && dto.itbisAmount === 0;
-    const itbisTotal = dto.itbisAmount !== undefined ? Number(dto.itbisAmount) : (isExempt ? 0 : Number((subtotal * 0.18).toFixed(2)));
-    const grandTotal = Number((subtotal + itbisTotal).toFixed(2));
+    const itbisTotal = dto.itbisAmount !== undefined ? Number(dto.itbisAmount) : (isExempt ? 0 : roundHalfUp(subtotal * 0.18));
+    const grandTotal = roundHalfUp(subtotal + itbisTotal);
     const paymentMethod = this.normalizeSalePaymentMethod(dto.paymentMethod);
 
     const queryRunner = this.dataSource.createQueryRunner();

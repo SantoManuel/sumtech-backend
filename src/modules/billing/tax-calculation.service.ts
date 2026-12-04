@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PlanEntity } from '../plans/entities/plan.entity';
 import { ServiceFeeEntity } from '../plans/entities/service-fee.entity';
+import { roundHalfUp } from '../../common/utils/currency-rounding.util';
 
 export type TaxableItemType =
   | 'PLAN_SUBSCRIPTION'
@@ -94,9 +95,9 @@ export class TaxCalculationService {
 
   private round(result: TaxCalculationResult): TaxCalculationResult {
     return {
-      itbisAmount: Number(result.itbisAmount.toFixed(2)),
-      cdtAmount: Number(result.cdtAmount.toFixed(2)),
-      iscAmount: Number(result.iscAmount.toFixed(2)),
+      itbisAmount: roundHalfUp(result.itbisAmount),
+      cdtAmount: roundHalfUp(result.cdtAmount),
+      iscAmount: roundHalfUp(result.iscAmount),
     };
   }
 }

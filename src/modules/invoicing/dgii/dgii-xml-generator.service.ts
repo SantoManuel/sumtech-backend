@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DgiiConfig, DEFAULT_DGII_CONFIG } from './dgii-config.interface';
 import { formatDateDgii, formatDateTimeDgii } from '../../../common/utils/dgii-date.util';
+import { roundHalfUp } from '../../../common/utils/currency-rounding.util';
 
 export interface EcfItemSubDescuento {
   tipo: string;
@@ -456,18 +457,18 @@ export class DgiiXmlGeneratorService {
     }
 
     const montoGravadoTotal = montoGravadoI1 + montoGravadoI2 + montoGravadoI3;
-    const totalITBIS1 = Number((montoGravadoI1 * 0.18).toFixed(2));
-    const totalITBIS2 = Number((montoGravadoI2 * 0.16).toFixed(2));
-    const totalITBIS = Number((totalITBIS1 + totalITBIS2).toFixed(2));
+    const totalITBIS1 = roundHalfUp(montoGravadoI1 * 0.18);
+    const totalITBIS2 = roundHalfUp(montoGravadoI2 * 0.16);
+    const totalITBIS = roundHalfUp(totalITBIS1 + totalITBIS2);
 
     // Impuestos adicionales (ej. CDT — código DGII '002', Ley 153-98 Art. 45)
     const impuestosAdicionales = input.impuestosAdicionales || [];
-    const montoImpuestoAdicionalTotal = Number(
-      impuestosAdicionales.reduce((sum, t) => sum + t.monto, 0).toFixed(2),
+    const montoImpuestoAdicionalTotal = roundHalfUp(
+      impuestosAdicionales.reduce((sum, t) => sum + t.monto, 0),
     );
 
-    const montoTotal = Number(
-      (montoGravadoTotal + montoExento + totalITBIS + montoImpuestoAdicionalTotal).toFixed(2),
+    const montoTotal = roundHalfUp(
+      montoGravadoTotal + montoExento + totalITBIS + montoImpuestoAdicionalTotal,
     );
 
     // Overrides dinámicos del set de pruebas (o cálculo por defecto)
@@ -857,7 +858,7 @@ export class DgiiXmlGeneratorService {
       }
       const effMontoPeriodo = input.totalesOverride !== undefined
         ? input.totalesOverride.montoPeriodo
-        : (effMontoNoFacturable !== undefined ? Number((effMontoTotal + effMontoNoFacturable).toFixed(2)) : undefined);
+        : (effMontoNoFacturable !== undefined ? roundHalfUp(effMontoTotal + effMontoNoFacturable) : undefined);
       if (effMontoPeriodo !== undefined) {
         totalesXml += `<MontoPeriodo>${this.formatDecimal(effMontoPeriodo)}</MontoPeriodo>`;
       }
@@ -1128,7 +1129,7 @@ export class DgiiXmlGeneratorService {
     // MontoGravadoTotal?, MontoGravadoI1?, MontoGravadoI2?, MontoGravadoI3?, MontoExento?, TotalITBIS?, TotalITBIS1?, TotalITBIS2?, TotalITBIS3?, MontoImpuestoAdicional?, ImpuestosAdicionales?, MontoTotal, MontoNoFacturable?, MontoPeriodo?
     const itbisVal = itbisTotal ?? 0;
     const montoTotalVal = montoTotal ?? 0;
-    const montoGravadoVal = extraOptions?.montoGravadoTotal ?? (itbisVal > 0 ? Number((montoTotalVal / 1.18).toFixed(2)) : 0);
+    const montoGravadoVal = extraOptions?.montoGravadoTotal ?? (itbisVal > 0 ? roundHalfUp(montoTotalVal / 1.18) : 0);
     const montoExentoVal = extraOptions?.montoExento ?? (itbisVal === 0 && montoGravadoVal === 0 ? montoTotalVal : 0);
 
     let totalesXml = '<Totales>';
