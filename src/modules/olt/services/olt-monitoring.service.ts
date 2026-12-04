@@ -318,6 +318,11 @@ export class OltMonitoringService {
 
   /**
    * Consulta el tráfico en tiempo real (Rx/Tx) de una interfaz o puerto PON en la OLT.
+   * El frontend sondea esto cada 3s mientras la pestaña "Tráfico en Vivo" está
+   * abierta -- serializado con withOltTelnetLock igual que el resto de las
+   * operaciones Telnet (bug real en producción, 2026-12-04: esta era la
+   * única consulta que abría sesiones Telnet SIN pasar por el lock, pudiendo
+   * competir con el cron/la consola por el único canal Telnet del equipo).
    */
   async getInterfaceRealtimeTraffic(oltId: string, interfaceName: string) {
     const olt = await this.oltRepository.findOneBy({ id: oltId });
@@ -327,7 +332,7 @@ export class OltMonitoringService {
       const driver = this.resolveDriver(olt);
       if (typeof driver.getInterfaceTraffic === 'function') {
         const connParams = await this.resolveOltConnectionParams(olt);
-        const traffic = await driver.getInterfaceTraffic(connParams, interfaceName);
+        const traffic = await withOltTelnetLock(olt.id, () => driver.getInterfaceTraffic!(connParams, interfaceName));
         return {
           interfaceName,
           rxKbps: traffic.rxKbps,

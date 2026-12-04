@@ -15,8 +15,22 @@
  * instancias, esto necesitaría un lock distribuido (ej. Redis).
  */
 
+export interface OltTelnetLockOptions {
+  /**
+   * Tope máximo (ms) que este llamador puede retener el lock antes de que
+   * OltIoLockService lo libere a la fuerza (ver su DEFAULT_MAX_HOLD_MS si se
+   * omite). Red de seguridad contra un bug real en producción (2026-12-04):
+   * una Consola OLT abandonada retuvo este lock 10+ horas porque nada
+   * imponía un tope máximo de retención. Solo la Consola OLT (retención
+   * abierta, ligada a un humano) necesita pasar un valor explícito mucho más
+   * alto que el default -- cualquier otra operación puntual (cron, API)
+   * debe terminar sola mucho antes del default conservador.
+   */
+  maxHoldMs?: number;
+}
+
 const queues = new Map<string, Promise<unknown>>();
-let sharedLock: (<T>(oltId: string, fn: () => Promise<T>) => Promise<T>) | undefined;
+let sharedLock: (<T>(oltId: string, fn: () => Promise<T>, options?: OltTelnetLockOptions) => Promise<T>) | undefined;
 let ownershipCheck: (() => Promise<void>) | undefined;
 
 export function installOltIoLock(lock: typeof sharedLock, check: typeof ownershipCheck): void {
@@ -25,8 +39,8 @@ export function installOltIoLock(lock: typeof sharedLock, check: typeof ownershi
 }
 export async function assertOltIoOwnership(): Promise<void> { await ownershipCheck?.(); }
 
-export function withOltTelnetLock<T>(oltId: string, fn: () => Promise<T>): Promise<T> {
-  if (sharedLock) return sharedLock(oltId, fn);
+export function withOltTelnetLock<T>(oltId: string, fn: () => Promise<T>, options?: OltTelnetLockOptions): Promise<T> {
+  if (sharedLock) return sharedLock(oltId, fn, options);
   const prior = queues.get(oltId) || Promise.resolve();
   const run = prior.then(fn, fn);
   const tail = run.catch(() => undefined);

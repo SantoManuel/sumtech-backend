@@ -26,6 +26,17 @@ import { decryptCredential } from '../../network-connectivity/utils/crypto.util'
 import { withOltTelnetLock } from '../utils/olt-telnet-mutex';
 
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+// Tope absoluto, independiente de la actividad -- red de seguridad si un
+// operador deja la consola abierta toda la madrugada: a las 4h se cierra
+// igual, aunque el idle-timeout se siga reseteando correctamente (ver bug
+// real 2026-12-04 documentado en resetIdleTimeout()).
+const MAX_SESSION_DURATION_MS = 4 * 60 * 60 * 1000;
+// Último resguardo del lock de OLT, por si este propio timer absoluto
+// llegara a fallar (ej. proceso reiniciado a medio timer). Deliberadamente
+// un poco por encima de MAX_SESSION_DURATION_MS para que, en el curso
+// normal, sea siempre esta gateway -- no OltIoLockService -- quien cierre la
+// sesión primero y libere el stream Telnet correctamente.
+const CONSOLE_LOCK_CEILING_MS = MAX_SESSION_DURATION_MS + 30 * 60 * 1000;
 const MAX_COMMAND_LENGTH = 2000;
 
 interface ConsoleSession {
@@ -34,6 +45,7 @@ interface ConsoleSession {
   oltName: string;
   actorUserId: string;
   idleTimer: NodeJS.Timeout;
+  maxDurationTimer: NodeJS.Timeout;
   releaseLock: () => void;
 }
 
@@ -147,13 +159,23 @@ export class OltConsoleGateway implements OnGatewayConnection, OnGatewayDisconne
         oltName: olt.name,
         actorUserId: payload.sub,
         idleTimer: this.scheduleIdleTimeout(client),
+        maxDurationTimer: this.scheduleMaxDuration(client),
         releaseLock,
       };
       this.sessions.set(client.id, session);
 
+      // Solo retransmite la salida de la OLT al cliente -- NO reinicia el
+      // idle-timeout. Bug real en producción (2026-12-04, OLT_AZUA_CENTRO_C300):
+      // este handler sí lo reiniciaba, así que cualquier byte espontáneo que
+      // la OLT siguiera mandando (ruido de consola, reimpresión de prompt)
+      // después de que el cliente se desconectara sin aviso (socket caído sin
+      // cierre limpio) mantenía la sesión "viva" para siempre, reteniendo en
+      // exclusiva el único canal Telnet de esta OLT -- el candado estuvo 10+
+      // horas retenido sin que ningún timeout lo liberara. El idle-timeout
+      // debe medir inactividad del OPERADOR (ver handleCommand/handleStop),
+      // nunca actividad del equipo.
       stream.onData((chunk: Buffer) => {
         client.emit('output', chunk.toString('ascii'));
-        this.resetIdleTimeout(client);
       });
 
       client.emit('ready');
@@ -178,6 +200,7 @@ export class OltConsoleGateway implements OnGatewayConnection, OnGatewayDisconne
     if (!session) return;
 
     clearTimeout(session.idleTimer);
+    clearTimeout(session.maxDurationTimer);
     this.sessions.delete(client.id);
 
     session.stream
@@ -218,6 +241,7 @@ export class OltConsoleGateway implements OnGatewayConnection, OnGatewayDisconne
     const session = this.sessions.get(client.id);
     if (!session) return;
     session.stream.write('\x03');
+    this.resetIdleTimeout(client);
   }
 
   /**
@@ -265,14 +289,21 @@ export class OltConsoleGateway implements OnGatewayConnection, OnGatewayDisconne
    */
   private acquireTelnetLock(oltId: string): Promise<() => void> {
     return new Promise((resolveTurn, rejectTurn) => {
-      withOltTelnetLock(oltId, () => {
-        let release: () => void;
-        const held = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        resolveTurn(() => release());
-        return held;
-      }).catch((err) => rejectTurn(err));
+      withOltTelnetLock(
+        oltId,
+        () => {
+          let release: () => void;
+          const held = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          resolveTurn(() => release());
+          return held;
+        },
+        // Último resguardo (ver CONSOLE_LOCK_CEILING_MS) -- en el curso
+        // normal MAX_SESSION_DURATION_MS/el idle-timeout cierran esta
+        // gateway primero y liberan el lock vía handleDisconnect().
+        { maxHoldMs: CONSOLE_LOCK_CEILING_MS },
+      ).catch((err) => rejectTurn(err));
     });
   }
 
@@ -288,5 +319,13 @@ export class OltConsoleGateway implements OnGatewayConnection, OnGatewayDisconne
     if (!session) return;
     clearTimeout(session.idleTimer);
     session.idleTimer = this.scheduleIdleTimeout(client);
+  }
+
+  /** Tope absoluto de duración de sesión, ver MAX_SESSION_DURATION_MS. */
+  private scheduleMaxDuration(client: Socket): NodeJS.Timeout {
+    return setTimeout(() => {
+      client.emit('ended', 'Sesión cerrada: se alcanzó la duración máxima de una consola OLT.');
+      client.disconnect(true);
+    }, MAX_SESSION_DURATION_MS);
   }
 }

@@ -88,6 +88,7 @@ describe('OltConsoleGateway', () => {
     // a nivel de módulo) del siguiente test que use la misma oltId.
     (gateway as any).sessions.forEach((s: any) => {
       clearTimeout(s.idleTimer);
+      clearTimeout(s.maxDurationTimer);
       s.releaseLock();
     });
     (gateway as any).sessions.clear();
