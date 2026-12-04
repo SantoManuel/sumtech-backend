@@ -2,6 +2,16 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PdfGeneratorService } from './pdf-generator.service';
 import { InvoiceReceiptMetadata, ContractPdfData } from './pdf-generator.types';
 
+// Generar un PDF real (pdfkit) + código QR (qrcode) por test es más pesado
+// que el resto de la suite -- corriendo solo, este archivo tarda ~25s/47
+// tests sin problema, pero bajo la contención de CPU de correr junto a los
+// otros ~200 archivos de prueba del repo, ocasionalmente un test puntual
+// supera el timeout por defecto de Jest (5000ms) sin que haya ningún error
+// de lógica (bug real confirmado 2026-12-03, reproducido de forma estable:
+// 47/47 en verde en corridas aisladas repetidas). No es una prueba colgada
+// ni un fallo de aserción, solo necesita más margen bajo carga.
+jest.setTimeout(20000);
+
 /**
  * pdfkit escribe el texto de los content streams como cadenas hexadecimales
  * dentro de operadores `Tj`/`TJ` (codificación WinAnsi, que para el rango ASCII

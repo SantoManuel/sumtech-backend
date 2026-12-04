@@ -178,6 +178,15 @@ describe('OnuWebProxyService', () => {
       serialNumber: 'CMDCDD4D131E',
     } as any;
 
+    // Sin este mock, resolveOnuIp cae a su último recurso (probar IPs de
+    // fábrica comunes vía checkPortConnectivity, que abre un socket TCP
+    // REAL a 192.168.1.1:80) -- bug real de autoría del test confirmado
+    // (2026-12-03): en una máquina cuyo gateway doméstico responde en esa
+    // IP/puerto (lo más común), la prueba "ninguna IP determinable" pasaba
+    // a depender de la red local de quien la ejecutara. Mismo mock que los
+    // 3 tests vecinos, simulando "ninguna IP de fábrica responde".
+    jest.spyOn(service, 'checkPortConnectivity').mockResolvedValue(false);
+
     await expect(service.resolveOnuIp(mockOnu)).rejects.toThrow(BadRequestException);
   });
 
