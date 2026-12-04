@@ -2984,6 +2984,7 @@ export class OnuManagementService {
     let onuTypePotsPorts: number | undefined;
     let onuTypeEthuniDhcpDelegationSupported: boolean | undefined;
     let onuTypeSecurityMgmtSupported: boolean | undefined;
+    let onuTypePonType: string | undefined;
     if (dto.onuTypeId && !acsOnly) {
       const type = await this.onuTypeRepository.findOneBy({ id: dto.onuTypeId });
       if (type) {
@@ -2992,6 +2993,7 @@ export class OnuManagementService {
         onuTypePotsPorts = type.potsPorts;
         onuTypeEthuniDhcpDelegationSupported = type.supportsEthuniDhcpDelegation;
         onuTypeSecurityMgmtSupported = type.supportsSecurityMgmt;
+        onuTypePonType = type.ponType;
       }
     }
 
@@ -3060,6 +3062,21 @@ export class OnuManagementService {
         downKbps = profile.downKbps;
         upKbps = profile.upKbps;
       }
+    }
+
+    // Decisión de negocio (2026-12-04): en GPON (ZTE) el TCONT de subida no
+    // es opcional -- `generateAuthorizationScript()` siempre manda "gemport 1
+    // tcont 1", que exige que "tcont 1" ya tenga un perfil asignado. Sin
+    // esta validación, dejar el selector en blanco producía literalmente
+    // "tcont 1 profile undefined" (bug real confirmado en logs), rechazado
+    // por la OLT con un error de CLI confuso a mitad de la autorización. No
+    // se puede autorizar una ONU GPON sin perfil de velocidad de subida, así
+    // que se exige acá, temprano y con un mensaje claro -- antes de tocar la
+    // OLT. EPON (HiOSO) no tiene este requisito: usa Kbps numéricos
+    // opcionales embebidos directo en el comando, no un perfil con nombre
+    // que deba preexistir (ver hioso.driver.ts, buildBandwidthCommand).
+    if (!acsOnly && !skipServiceValidation && onuTypePonType !== 'EPON' && !tcontProfile) {
+      throw new BadRequestException('Selecciona un perfil de velocidad de subida (TCONT) antes de continuar -- es obligatorio para autorizar una ONU GPON.');
     }
 
     // Si trafficProfile vino explícito (ej. "TRAFFIC-108M") pero downKbps no está definido, derivar downKbps

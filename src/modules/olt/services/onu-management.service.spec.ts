@@ -1269,6 +1269,7 @@ describe('OnuManagementService', () => {
         tr069NetworkId: 'tr069-1',
         onuTypeId: 'type-1',
         contractId: 'contract-1',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(preview.commands).toHaveLength(3);
@@ -1290,6 +1291,7 @@ describe('OnuManagementService', () => {
         managementMethod: 'TR069',
         operationMode: 'ROUTER',
         wanMode: 'PPPOE',
+        tcontProfile: 'TCONT-100M',
       };
 
       const result = await service.authorizeOnu('onu-uuid-1', dto, 'admin-id');
@@ -1319,6 +1321,7 @@ describe('OnuManagementService', () => {
         onuTypeId: 'type-1',
         operationMode: 'ROUTER',
         speedProfileId: '',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(configRepo.create).toHaveBeenCalledWith(
@@ -1348,6 +1351,7 @@ describe('OnuManagementService', () => {
         operationMode: 'ROUTER',
         tr069NetworkId: 'tr069-1',
         managementMethod: 'TR069',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(tr069Repo.findOneBy).toHaveBeenCalledWith({ id: 'tr069-1' });
@@ -1379,6 +1383,7 @@ describe('OnuManagementService', () => {
         onuTypeId: 'type-1',
         tr069NetworkId: 'tr069-2',
         managementMethod: 'TR069',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(configRepo.save).toHaveBeenCalledWith(
@@ -1405,7 +1410,7 @@ describe('OnuManagementService', () => {
       });
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true });
 
-      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-2', onuTypeId: 'type-1' }, 'admin-id');
+      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-2', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' }, 'admin-id');
 
       expect(configRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1426,7 +1431,7 @@ describe('OnuManagementService', () => {
       configRepo.findOneBy.mockResolvedValue({ onuId: mockOnu.id, appliedVersion: 2, desiredVersion: 3 });
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true, warning: 'rechazo parcial' });
 
-      const result = await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' });
+      const result = await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' });
 
       expect(result.oltWarning).toContain('rechazo parcial');
       expect((service as any).partialOperations.record).toHaveBeenCalledWith(expect.objectContaining({
@@ -1445,7 +1450,7 @@ describe('OnuManagementService', () => {
       const cosmeticWarning = 'La OLT rechazó la configuración secundaria de gestión ("security-mgmt 998"): %Code 63993-GPONRM : ONT return error:unknown ME.. El canal de internet sí quedó activo.';
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true, warning: cosmeticWarning });
 
-      const result = await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' });
+      const result = await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' });
 
       expect(result.oltWarning).toContain('security-mgmt');
       expect((service as any).partialOperations.record).not.toHaveBeenCalled();
@@ -1464,14 +1469,14 @@ describe('OnuManagementService', () => {
       zteDriver.authorizeOnu.mockRejectedValue(original);
       (service as any).partialOperations.record.mockRejectedValue(new Error('registro falló'));
       configRepo.save.mockRejectedValue(new Error('guardado falló'));
-      await expect(service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' })).rejects.toBe(original);
+      await expect(service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' })).rejects.toBe(original);
     });
 
     it('una autorización nueva con advertencia no declara ninguna versión aplicada', async () => {
       onuRepo.findOne.mockResolvedValue(mockOnu);
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true, warning: 'confirmación incompleta' });
 
-      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' });
+      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' });
       expect(configRepo.create).toHaveBeenCalledWith(expect.objectContaining({
         applyStatus: 'PENDING', appliedVersion: 0, desiredVersion: 1, lastApplyError: 'confirmación incompleta',
       }));
@@ -1483,7 +1488,7 @@ describe('OnuManagementService', () => {
       if (caso === 'rechazo') zteDriver.authorizeOnu.mockResolvedValue({ ok: false, error: 'fallo OLT' });
       else zteDriver.authorizeOnu.mockRejectedValue(new Error('fallo OLT'));
 
-      await expect(service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' })).rejects.toThrow('fallo OLT');
+      await expect(service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' })).rejects.toThrow('fallo OLT');
       expect(configRepo.save).toHaveBeenCalledWith(expect.objectContaining({
         applyStatus: 'ERROR', appliedVersion: 2, desiredVersion: 3, lastApplyError: 'fallo OLT',
       }));
@@ -1495,7 +1500,7 @@ describe('OnuManagementService', () => {
       configRepo.findOneBy.mockResolvedValue({ onuId: mockOnu.id, appliedVersion: 1, desiredVersion: 2, lastApplyError: 'anterior' });
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true });
 
-      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1' });
+      await service.authorizeOnu('onu-uuid-1', { serviceVlanId: 'vlan-1', onuTypeId: 'type-1', tcontProfile: 'TCONT-100M' });
       expect(configRepo.save).toHaveBeenCalledWith(expect.objectContaining({
         applyStatus: 'APPLIED', appliedVersion: 3, desiredVersion: 3, lastApplyError: null,
       }));
@@ -1559,6 +1564,7 @@ describe('OnuManagementService', () => {
         operationMode: 'ROUTER',
         clientName: 'Juan_Perez',
         description: 'zone_Tabara_Abajo_lat_18.65_long_-71.03_authd_20261020',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(zteDriver.authorizeOnu).toHaveBeenCalledWith(
@@ -1640,6 +1646,7 @@ describe('OnuManagementService', () => {
         managementMethod: 'TR069',
         operationMode: 'BRIDGE',
         wanMode: 'DHCP',
+        tcontProfile: 'TCONT-100M',
       });
 
       expect(cpeConfiguratorService.configureCpe).not.toHaveBeenCalled();
