@@ -1109,6 +1109,28 @@ describe('OltCatalogsService', () => {
       expect(catalog.trafficProfiles[0].name).toBe('TRAFFIC-108M');
     });
 
+    it('decisión de negocio (2026-12-04): si el fabricante SÍ soporta confirmar perfiles en vivo (declara getTcontProfiles/getTrafficProfiles) pero esta consulta puntual falló o vino vacía, NO debe caer en silencio al catálogo global -- marca UNAVAILABLE y deja los arrays vacíos, para que "Autorizar ONU" no ofrezca un perfil que podría no existir en ESTA OLT', async () => {
+      oltRepo.findOneBy.mockResolvedValue(mockOlt); // vendor: 'ZTE'
+      driverRegistry.resolve.mockReturnValue({
+        getTcontProfiles: jest.fn().mockRejectedValue(new Error('Timeout de conexión Telnet')),
+        getTrafficProfiles: jest.fn().mockResolvedValue([]),
+      });
+      connectionResolver.resolve.mockResolvedValue({ host: '10.0.0.1' });
+      speedProfileRepo.find.mockResolvedValue([
+        { id: 'sp-1', name: '100M', vendorTcontProfile: 'SMARTOLT-100M-UP', vendorTrafficProfile: 'TRAFFIC-108M' },
+      ]);
+
+      const catalog = await service.getOltProfilesCatalog('olt-zte-1');
+
+      expect(catalog.tcontSource).toBe('UNAVAILABLE');
+      expect(catalog.trafficSource).toBe('UNAVAILABLE');
+      expect(catalog.tcontProfiles).toEqual([]);
+      expect(catalog.trafficProfiles).toEqual([]);
+      // El catálogo global se sigue devolviendo tal cual -- lo sigue usando
+      // la vista "Perfiles de Velocidad" para decidir qué sincronizar.
+      expect(catalog.catalogProfiles).toHaveLength(1);
+    });
+
     it('regresión (perfiles mezclados, OLT Azua-Centro): el catálogo de respaldo NUNCA debe incluir perfiles de OTRO fabricante, solo los genéricos (vendor null) y los del mismo fabricante que la OLT', async () => {
       oltRepo.findOneBy.mockResolvedValue(mockOlt); // vendor: 'ZTE'
       driverRegistry.resolve.mockReturnValue({}); // sin descubrimiento en vivo -> fuerza el fallback

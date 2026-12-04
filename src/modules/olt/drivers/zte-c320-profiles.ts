@@ -10,6 +10,39 @@ export async function findTcontProfileByNameWithSession(session: ZteSessionLike,
   return found ? { name: found.name, fixedKbps: found.speedKbps } : null;
 }
 
+/**
+ * Verifica que el perfil TCONT (velocidad de SUBIDA) ya exista en esta OLT --
+ * NO lo crea. Gemela de `verifyOnuTypeProfileWithSession` y misma decisión de
+ * negocio (2026-12-04, aplicada antes a onu-types el 2026-10-29): crear un
+ * perfil de velocidad es una acción deliberada que le corresponde a la vista
+ * "Perfiles de Velocidad" ("Sincronizar con la OLT", ver
+ * `syncSpeedProfileToOlt`/`ensureTcontProfileWithSession`), no un efecto
+ * secundario silencioso de autorizar una ONU -- evita que "Autorizar ONU"
+ * cree perfiles con valores adivinados o mezcle perfiles de otra OLT/fabricante.
+ */
+export async function verifyTcontProfileWithSession(session: ZteSessionLike, name: string): Promise<void> {
+  const output = await session.executeCommand('show gpon profile tcont');
+  const exists = parseTcontProfilesFromOutput(output).some((p) => p.name === name);
+  if (!exists) {
+    throw new Error(
+      `El perfil TCONT "${name}" no existe en esta OLT. Sincronízalo primero desde "Perfiles de Velocidad" ` +
+      `("Sincronizar con la OLT") antes de autorizar esta ONU -- Sumtech ya no lo crea automáticamente a ciegas.`,
+    );
+  }
+}
+
+/** Gemela de `verifyTcontProfileWithSession` para el perfil de BAJADA (traffic-profile). */
+export async function verifyTrafficProfileWithSession(session: ZteSessionLike, name: string): Promise<void> {
+  const output = await session.executeCommand('show gpon profile traffic');
+  const exists = parseTrafficProfilesFromOutput(output).some((p) => p.name === name);
+  if (!exists) {
+    throw new Error(
+      `El traffic-profile "${name}" no existe en esta OLT. Sincronízalo primero desde "Perfiles de Velocidad" ` +
+      `("Sincronizar con la OLT") antes de autorizar esta ONU -- Sumtech ya no lo crea automáticamente a ciegas.`,
+    );
+  }
+}
+
 
 export async function ensureTcontProfileWithSession(session: ZteSessionLike, profile: TcontProfile): Promise<void> {
   const output = await session.executeCommand('show gpon profile tcont');

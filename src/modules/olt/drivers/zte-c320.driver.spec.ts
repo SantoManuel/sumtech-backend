@@ -1939,10 +1939,10 @@ Profile name  :SMARTOLT-VOIPMNG-10M
   });
 
   describe('authorizeOnu() + TCONT', () => {
-    it('asegura el perfil TCONT antes de correr el script de autorización cuando hay tcontProfile + upKbps', async () => {
+    it('verifica que el perfil TCONT elegido ya exista en la OLT antes de correr el script de autorización -- ya NO lo crea (decisión de negocio 2026-12-04, mismo criterio que onu-types)', async () => {
       const executeCommand = jest.fn().mockImplementation((cmd: string) => {
         if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
-        if (cmd === 'show gpon profile tcont') return Promise.resolve('PROFILE NAME   TYPE   FIXED');
+        if (cmd === 'show gpon profile tcont') return Promise.resolve('Profile name :FIXED5M\n 5 64 64 5000 1 1');
         return Promise.resolve('');
       });
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
@@ -1960,7 +1960,6 @@ Profile name  :SMARTOLT-VOIPMNG-10M
           serialNumber: 'ZTEGC0123456',
           serviceVlan: 400,
           tcontProfile: 'FIXED5M',
-          upKbps: 5000,
           managementMethod: 'OMCI',
           operationMode: 'ROUTER',
         },
@@ -1968,13 +1967,42 @@ Profile name  :SMARTOLT-VOIPMNG-10M
 
       expect(result.ok).toBe(true);
       const calledCommands = executeCommand.mock.calls.map((c) => c[0]);
-      expect(calledCommands.indexOf('show gpon profile tcont')).toBeGreaterThanOrEqual(0);
-      expect(calledCommands.indexOf('profile tcont FIXED5M type 5 fixed 64 assured 64 maximum 5000')).toBeGreaterThan(
-        calledCommands.indexOf('show gpon profile tcont'),
-      );
+      expect(calledCommands).toContain('show gpon profile tcont');
+      expect(calledCommands.some((c) => c.startsWith('profile tcont FIXED5M'))).toBe(false);
     });
 
-    it('no intenta asegurar ningún perfil TCONT si no se provee tcontProfile/upKbps', async () => {
+    it('falla claro, sin tocar la ONU, si el perfil TCONT elegido no existe todavía en esta OLT -- en vez de crearlo a ciegas', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
+        if (cmd === 'show gpon profile tcont') return Promise.resolve('Profile name :OTRO-PERFIL\n 5 64 64 20000 1 1');
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.authorizeOnu(
+        { host: '10.0.0.10', port: 23, username: 'admin', password: 'password' },
+        {
+          ponInterface: 'gpon-olt_1/1/1',
+          onuId: 1,
+          modelTypeName: 'ZTE-F660',
+          serialNumber: 'ZTEGC0123456',
+          serviceVlan: 400,
+          tcontProfile: 'FIXED5M',
+          managementMethod: 'OMCI',
+          operationMode: 'ROUTER',
+        },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('El perfil TCONT "FIXED5M" no existe en esta OLT');
+      const calledCommands = executeCommand.mock.calls.map((c) => c[0]);
+      expect(calledCommands.some((c) => c.startsWith('onu '))).toBe(false);
+    });
+
+    it('no intenta verificar ningún perfil TCONT si no se eligió tcontProfile', async () => {
       const executeCommand = jest.fn().mockImplementation((cmd: string) => {
         if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
         return Promise.resolve('');
@@ -2001,9 +2029,10 @@ Profile name  :SMARTOLT-VOIPMNG-10M
       expect(executeCommand).not.toHaveBeenCalledWith('show gpon profile tcont');
     });
 
-    it('asegura también el traffic-profile de bajada cuando hay trafficProfile + downKbps', async () => {
+    it('verifica que el traffic-profile de bajada elegido ya exista en la OLT -- ya NO lo crea', async () => {
       const executeCommand = jest.fn().mockImplementation((cmd: string) => {
         if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
+        if (cmd === 'show gpon profile traffic') return Promise.resolve('Profile name :TRAFFIC5M\n 5000 5000 default default');
         return Promise.resolve('');
       });
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
@@ -2021,17 +2050,49 @@ Profile name  :SMARTOLT-VOIPMNG-10M
           serialNumber: 'ZTEGC0123456',
           serviceVlan: 400,
           trafficProfile: 'TRAFFIC5M',
-          downKbps: 5000,
           managementMethod: 'OMCI',
           operationMode: 'ROUTER',
         },
       );
 
       expect(result.ok).toBe(true);
-      expect(executeCommand).toHaveBeenCalledWith('traffic-profile TRAFFIC5M ip cir 5000 cbs 1000 pir 5000 pbs 1000');
+      const calledCommands = executeCommand.mock.calls.map((c) => c[0]);
+      expect(calledCommands.some((c) => c === 'show gpon profile traffic')).toBe(true);
+      expect(calledCommands.some((c) => c.startsWith('traffic-profile TRAFFIC5M ip cir'))).toBe(false);
     });
 
-    it('no intenta asegurar ningún traffic-profile DEL PLAN si no se provee trafficProfile/downKbps -- el techo "SMARTOLT-1G-DOWN" SÍ se verifica siempre (ver describe aparte), pero ya existe en este mock y no se crea de nuevo', async () => {
+    it('falla claro, sin tocar la ONU, si el traffic-profile elegido no existe todavía en esta OLT -- en vez de crearlo a ciegas', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
+        if (cmd === 'show gpon profile traffic') return Promise.resolve('Profile name :OTRO-TRAFFIC\n 20000 20000 default default');
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.authorizeOnu(
+        { host: '10.0.0.10', port: 23, username: 'admin', password: 'password' },
+        {
+          ponInterface: 'gpon-olt_1/1/1',
+          onuId: 1,
+          modelTypeName: 'ZTE-F660',
+          serialNumber: 'ZTEGC0123456',
+          serviceVlan: 400,
+          trafficProfile: 'TRAFFIC5M',
+          managementMethod: 'OMCI',
+          operationMode: 'ROUTER',
+        },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('El traffic-profile "TRAFFIC5M" no existe en esta OLT');
+      const calledCommands = executeCommand.mock.calls.map((c) => c[0]);
+      expect(calledCommands.some((c) => c.startsWith('onu '))).toBe(false);
+    });
+
+    it('no intenta verificar ningún traffic-profile DEL PLAN si no se eligió trafficProfile -- el techo "SMARTOLT-1G-DOWN" SÍ se verifica/asegura siempre (ver describe aparte), pero ya existe en este mock y no se crea de nuevo', async () => {
       const executeCommand = jest.fn().mockImplementation((cmd: string) => {
         if (cmd.startsWith('show onu-type gpon')) return Promise.resolve('Onu Type Name :ZTE-F660');
         if (cmd === 'show gpon profile traffic') return Promise.resolve('Profile name :SMARTOLT-1G-DOWN\n 1024000 1024000 512 1023');

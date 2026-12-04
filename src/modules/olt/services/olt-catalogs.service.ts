@@ -643,23 +643,41 @@ export class OltCatalogsService {
       }
     }
 
-    // `tcontSource`/`trafficSource` capturan ANTES del fallback si la lista
-    // vino de verdad de la OLT (LIVE) o del catálogo global sin confirmar
-    // (CATALOG) -- el frontend (modal de autorización) usa esto para marcar
-    // cada opción como "✓ Confirmado en esta OLT" vs. "Catálogo -- se creará
-    // al autorizar" en vez de tratar ambos orígenes como indistinguibles.
-    const tcontSource: 'LIVE' | 'CATALOG' = tcontProfiles.length > 0 ? 'LIVE' : 'CATALOG';
-    const trafficSource: 'LIVE' | 'CATALOG' = trafficProfiles.length > 0 ? 'LIVE' : 'CATALOG';
+    // Decisión de negocio (2026-12-04): el catálogo global (`catalogProfiles`,
+    // compartido por todas las OLTs/fabricantes del tenant) ya NO debe
+    // rellenar el selector cuando el FABRICANTE SÍ soporta confirmar perfiles
+    // en vivo (hoy, ZTE) pero esta consulta puntual falló o vino vacía --
+    // antes eso ofrecía en silencio un perfil con nombre que no
+    // necesariamente existe en ESTA OLT (`authorizeOnu()` ya lo rechaza con
+    // `verifyTcontProfileWithSession`/`verifyTrafficProfileWithSession`, ver
+    // zte-c320-profiles.ts, pero el modal no debía ni siquiera ofrecerlo).
+    // `tcontSource`/`trafficSource` en `'UNAVAILABLE'` le indica al frontend
+    // que deshabilite el selector en vez de inventar opciones.
+    //
+    // Distinto es el caso de un fabricante que NUNCA tiene este concepto de
+    // "perfil con nombre que debe existir en la OLT" (hoy, HiOSO/EPON -- ver
+    // `buildBandwidthCommand` en hioso.driver.ts: usa `upKbps`/`downKbps`
+    // NUMÉRICOS embebidos directo en el comando, no un nombre que deba
+    // preexistir) -- ahí el catálogo SIEMPRE fue, y sigue siendo, la fuente
+    // legítima (el nombre del catálogo es solo una etiqueta de referencia;
+    // lo único que de verdad se usa es el Kbps). Se distingue por si el
+    // driver declara soporte de descubrimiento en vivo, no por si esta
+    // consulta puntual tuvo éxito.
+    const supportsLiveTcont = typeof driver?.getTcontProfiles === 'function';
+    const supportsLiveTraffic = typeof driver?.getTrafficProfiles === 'function';
 
-    // Si la OLT no respondió o no soporta escaneo en vivo, poblar con perfiles del catálogo
-    if (tcontProfiles.length === 0) {
+    const tcontSource: 'LIVE' | 'UNAVAILABLE' | 'CATALOG' =
+      tcontProfiles.length > 0 ? 'LIVE' : supportsLiveTcont ? 'UNAVAILABLE' : 'CATALOG';
+    const trafficSource: 'LIVE' | 'UNAVAILABLE' | 'CATALOG' =
+      trafficProfiles.length > 0 ? 'LIVE' : supportsLiveTraffic ? 'UNAVAILABLE' : 'CATALOG';
+
+    if (tcontSource === 'CATALOG') {
       tcontProfiles = catalogProfiles
         .map((p) => p.vendorTcontProfile)
         .filter((name): name is string => Boolean(name))
         .map((name) => ({ name }));
     }
-
-    if (trafficProfiles.length === 0) {
+    if (trafficSource === 'CATALOG') {
       trafficProfiles = catalogProfiles
         .map((p) => p.vendorTrafficProfile)
         .filter((name): name is string => Boolean(name))

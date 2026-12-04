@@ -51,6 +51,8 @@ import {
   findTcontProfileByNameWithSession,
   ensureTcontProfileWithSession,
   ensureTrafficProfileWithSession,
+  verifyTcontProfileWithSession,
+  verifyTrafficProfileWithSession,
   ensureOnuTypeProfileWithSession,
   verifyOnuTypeProfileWithSession,
 } from './zte-c320-profiles';
@@ -598,13 +600,34 @@ export class ZteC320Driver implements IOltDriver {
       // todavía, en vez de crear uno nuevo y seguir.
       await verifyOnuTypeProfileWithSession(session, config.modelTypeName, this.logger);
 
-      if (config.upKbps) {
-        const effectiveTcontProfile = config.tcontProfile || 'SMARTOLT-100M-UP';
-        await ensureTcontProfileWithSession(session, { name: effectiveTcontProfile, fixedKbps: config.upKbps });
+      // Decisión de negocio (2026-12-04, mismo criterio aplicado antes a
+      // onu-types el 2026-10-29): el perfil de velocidad que el operador
+      // elige para el cliente (tcontProfile/trafficProfile) ya NO se crea a
+      // ciegas aquí si falta -- ver `verifyTcontProfileWithSession`/
+      // `verifyTrafficProfileWithSession`. Crear un perfil con un valor
+      // adivinado, o aceptar uno que en realidad pertenece a otra OLT/
+      // fabricante (catálogo de respaldo del modal), es un paso que merece
+      // revisión humana deliberada ("Perfiles de Velocidad", "Sincronizar
+      // con la OLT"), no un efecto secundario silencioso de autorizar. Los
+      // perfiles hardcodeados de infraestructura (SMARTOLT-1G-DOWN/
+      // SMARTOLT-VOIPMNG-10M, abajo) son un caso distinto y siguen
+      // asegurándose solos -- no los elige el operador.
+      //
+      // NOTA (hallazgo aparte, no corregido en este cambio -- ver informe):
+      // si el operador no elige NINGÚN tcontProfile, `generateAuthorizationScript()`
+      // igual manda `gemport 1 tcont 1`, que exige que "tcont 1" ya tenga
+      // perfil -- un bug pre-existente, ya confirmado en logs de tests
+      // (`"tcont 1 profile undefined"`), queda fuera de alcance de este
+      // cambio: aplicar acá un default ("SMARTOLT-100M-UP") y verificarlo
+      // siempre rompe decenas de pruebas no relacionadas que no mockean
+      // "show gpon profile tcont" -- se documenta aparte para decidirlo con
+      // su propio análisis de impacto, no mezclado con este.
+      if (config.tcontProfile) {
+        await verifyTcontProfileWithSession(session, config.tcontProfile);
       }
 
-      if (config.trafficProfile && config.downKbps) {
-        await ensureTrafficProfileWithSession(session, { name: config.trafficProfile, downKbps: config.downKbps });
+      if (config.trafficProfile) {
+        await verifyTrafficProfileWithSession(session, config.trafficProfile);
       }
 
       // Perfiles hardcodeados que `generateAuthorizationScript()` manda SIN
