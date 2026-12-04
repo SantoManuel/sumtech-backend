@@ -54,6 +54,12 @@ export function classifyDeviceError(error: any): ClassifiedDeviceError {
     rawCode === 'ECONNABORTED' ||
     rawCode === 'ETIMEDOUT' ||
     combinedText.includes('timeout') ||
+    // node-routeros (RosException 'SOCKTMOUT') nunca llena error.code y
+    // escribe "timed out" (con espacio) en vez de "timeout" -- bug real
+    // confirmado (2026-12-03): este mensaje exacto caía al bucket NET_UNKNOWN
+    // y se mostraba en inglés sin traducir ("[NET_UNKNOWN] Timed out after 5
+    // seconds") en vez de clasificarse como NET_TIMEOUT.
+    combinedText.includes('timed out') ||
     combinedText.includes('tiempo de espera agotado')
   ) {
     return {

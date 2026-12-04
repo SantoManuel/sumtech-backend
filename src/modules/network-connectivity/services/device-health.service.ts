@@ -150,10 +150,20 @@ export class DeviceHealthService {
   async handleScheduledHealthChecks() {
     await this.tenantIterator.runForEachActiveTenant('device-health-check', async () => {
       const repo = this.getNodeRepository();
+      // Antes filtraba también por provisioningMode: 'ROUTEROS' -- bug real
+      // confirmado (2026-12-03, ver informe "[NET_UNKNOWN] Timed out after 5
+      // seconds"): provisioningMode solo distingue cómo se aprovisionan los
+      // SECRETS PPPoE de los clientes (ver NetworkProvisioningPortRegistry),
+      // no si el nodo tiene credenciales de API para monitoreo -- de hecho
+      // VpnTunnelsService.createTunnel() crea nodos con credenciales API
+      // completas pero provisioningMode: 'MANUAL' (ver vpn-tunnels.service.ts).
+      // Con el filtro viejo, esos nodos nunca se volvían a revisar tras el
+      // primer chequeo manual, dejando un error de hace días/semanas
+      // congelado en lastErrorCode/lastErrorMessage aunque la conectividad
+      // real ya se hubiera restablecido.
       const nodes = await repo.find({
         where: {
           isActive: true,
-          provisioningMode: 'ROUTEROS',
         },
       });
 

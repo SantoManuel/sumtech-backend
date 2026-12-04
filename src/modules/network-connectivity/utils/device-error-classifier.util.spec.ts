@@ -12,6 +12,13 @@ describe('device-error-classifier.util', () => {
     expect(classifyDeviceError(err3).code).toBe(NetErrorCode.NET_TIMEOUT);
   });
 
+  it('clasifica el mensaje exacto de node-routeros (RosException "SOCKTMOUT", sin error.code) como NET_TIMEOUT -- bug real confirmado (2026-12-03): se mostraba como "[NET_UNKNOWN] Timed out after 5 seconds" sin traducir', () => {
+    const err = new Error('Timed out after 5 seconds');
+    const classified = classifyDeviceError(err);
+    expect(classified.code).toBe(NetErrorCode.NET_TIMEOUT);
+    expect(classified.message).toBe('Tiempo de espera agotado al comunicarse con el equipo.');
+  });
+
   it('clasifica ECONNREFUSED como NET_CONNECTION_REFUSED', () => {
     const err = { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 192.168.100.100:23' };
     expect(classifyDeviceError(err).code).toBe(NetErrorCode.NET_CONNECTION_REFUSED);
