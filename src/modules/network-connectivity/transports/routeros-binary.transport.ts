@@ -16,17 +16,37 @@ export class RouterOsBinaryTransport implements IRouterOsTransport {
   readonly transportType = 'ROUTEROS_API' as const;
   private readonly logger = new Logger(RouterOsBinaryTransport.name);
 
+  /**
+   * Resuelve puerto/TLS reales de la API binaria de MikroTik -- bug real
+   * confirmado (2026-12-03): antes SIEMPRE mapeaba a 8728 (API sin cifrar)
+   * cuando el puerto resuelto era 443/80 (herencia del campo genérico
+   * "apiPort", pensado originalmente para el transporte REST), ignorando
+   * por completo `useHttps`. 8729 (API-SSL) no era alcanzable desde
+   * ningún lugar del código. En un router con "api" (8728) deshabilitado
+   * por seguridad y solo "api-ssl" (8729) habilitado, esto produce un
+   * timeout IDÉNTICO en cada intento -- no por el túnel ni por datos
+   * viejos, sino porque siempre se marca a un puerto que nunca va a
+   * responder, sin importar cuántas veces se reintente.
+   */
+  private resolveBinaryConnection(target: TransportConnectionTarget): { port: number; tls?: true } {
+    if (target.port === 8728 || target.port === 8729) {
+      return target.port === 8729 ? { port: 8729, tls: true } : { port: 8728 };
+    }
+    return target.useHttps ? { port: 8729, tls: true } : { port: 8728 };
+  }
+
   async testConnection(target: TransportConnectionTarget): Promise<ConnectionHandshakeResult> {
     const start = Date.now();
     let conn: any = null;
 
     try {
-      const port = target.port === 443 || target.port === 80 ? 8728 : target.port;
+      const { port, tls } = this.resolveBinaryConnection(target);
       conn = new RouterOSAPI({
         host: target.host,
         user: target.username,
         password: target.password,
         port,
+        tls,
         timeout: target.timeoutMs ? Math.max(1, Math.round(target.timeoutMs / 1000)) : 5,
       });
 
@@ -67,12 +87,13 @@ export class RouterOsBinaryTransport implements IRouterOsTransport {
   async getSystemResource(target: TransportConnectionTarget): Promise<SystemResourceMetrics> {
     let conn: any = null;
     try {
-      const port = target.port === 443 || target.port === 80 ? 8728 : target.port;
+      const { port, tls } = this.resolveBinaryConnection(target);
       conn = new RouterOSAPI({
         host: target.host,
         user: target.username,
         password: target.password,
         port,
+        tls,
         timeout: target.timeoutMs ? Math.max(1, Math.round(target.timeoutMs / 1000)) : 5,
       });
 
@@ -121,12 +142,13 @@ export class RouterOsBinaryTransport implements IRouterOsTransport {
   async query(target: TransportConnectionTarget, path: string, params?: Record<string, any>): Promise<any> {
     let conn: any = null;
     try {
-      const port = target.port === 443 || target.port === 80 ? 8728 : target.port;
+      const { port, tls } = this.resolveBinaryConnection(target);
       conn = new RouterOSAPI({
         host: target.host,
         user: target.username,
         password: target.password,
         port,
+        tls,
         timeout: target.timeoutMs ? Math.max(1, Math.round(target.timeoutMs / 1000)) : 5,
       });
 
