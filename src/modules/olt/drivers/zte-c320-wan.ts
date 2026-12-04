@@ -44,6 +44,17 @@ export function validateOmciWanProfile(p: OnuOmciWanProfile): void {
   if (style === 'WAN_SERVICE' && (!validPortRange(p.ethUniPorts) || !validPortRange(p.ssidPorts))) {
     throw new BadRequestException('Los puertos LAN y SSID requieren un puerto o rango ascendente entre 1 y 4.');
   }
+  // El estilo WAN_SERVICE manda un comando directo ("pppoe <hostId>
+  // ..."/"ip-host <hostId> ...") sin ninguna línea de binding que mapee
+  // wanIndex -> hostId (ver buildZteWanCommands) -- a diferencia de WAN_IP,
+  // que sí lleva ese mapeo explícito en la misma línea ("wan-ip N ... host
+  // H"). Sin esa línea, la lectura posterior (parseZteWanConfiguration,
+  // rama "direct") no tiene forma de distinguirlos y asume que son el mismo
+  // número -- exigirlo aquí evita una receta que la OLT aceptaría pero que
+  // luego nunca se podría verificar correctamente.
+  if (style === 'WAN_SERVICE' && p.hostId !== p.wanIndex) {
+    throw new BadRequestException('El estilo WAN_SERVICE no admite un IP-host distinto del índice WAN (no hay comando de binding que los relacione).');
+  }
 }
 
 function validPortRange(value?: string): boolean {
@@ -53,20 +64,22 @@ function validPortRange(value?: string): boolean {
 }
 
 /**
- * "wan N ethuni ... service internet" y "wan N service internet host H
- * <modo>" (estilo WAN_SERVICE) -- o "wan-ip N mode ..." (estilo WAN_IP
- * legado, solo PPPoE) -- son comandos de BINDING, no de configuración de un
- * valor: crean el registro que asocia el índice WAN con los puertos
- * LAN/SSID/host. Ambas líneas son IDÉNTICAS en estructura sin importar el
- * modo de conexión (PPPoE/DHCP/Estática), solo cambia la palabra final.
+ * "wan-ip N mode ..." (estilo WAN_IP legado, la única receta que todavía
+ * manda un binding propio desde el 2026-12-04 -- ver buildZteWanCommands)
+ * es un comando de BINDING, no de configuración de un valor: crea el
+ * registro que asocia el índice WAN con el host. El estilo WAN_SERVICE
+ * actual ya no manda ningún binding -- la limpieza preparatoria de
+ * `configureOnuWanWithSession` cubre ese caso directamente (ver
+ * `teardownCmd`), así que esta función solo protege recetas legadas que
+ * todavía usan WAN_IP.
  */
 function isWanBindingCommand(cmd: string, wanIndex: number): boolean {
-  return new RegExp(`^wan ${wanIndex} (?:ethuni|service) `).test(cmd) || new RegExp(`^wan-ip ${wanIndex} mode `).test(cmd);
+  return new RegExp(`^wan-ip ${wanIndex} mode `).test(cmd);
 }
 
 /** Comando de desenlace correspondiente -- ya usado en la rutina de reseteo de WAN (ver zte-c320-onu-audit.ts). */
-function wanTeardownCommand(cmd: string, wanIndex: number): string {
-  return cmd.startsWith('wan-ip') ? `no wan-ip ${wanIndex}` : `no wan ${wanIndex}`;
+function wanTeardownCommand(wanIndex: number): string {
+  return `no wan-ip ${wanIndex}`;
 }
 
 function normalizedPorts(value?: string): string | undefined {
@@ -80,44 +93,41 @@ function normalizedPorts(value?: string): string | undefined {
   return [...ports].sort((a, b) => a - b).join(',');
 }
 
-/** Genera los comandos CLI OMCI según el modo (PPPoE, DHCP o Estática). */
+/**
+ * Genera los comandos CLI OMCI según el modo (PPPoE, DHCP o Estática).
+ *
+ * Hasta el 2026-12-04, el estilo `WAN_SERVICE` envolvía esto en 2 comandos de
+ * binding (`wan N ethuni.../wan N service...host H <modo>`) + un `vlan wan N
+ * mode tag vlan V` final -- REDUNDANTES: `generateAuthorizationScript()` ya
+ * deja `iphost ${hostId}`/`flow ${wanIndex}` enlazados a `serviceVlan` desde
+ * la autorización (Etapa 1), usando el MISMO host/índice por defecto
+ * (`resolveOmciProfile()` siempre arma `hostId: 1`, `wanIndex: 1`) -- "wan N
+ * ethuni/service" competía por ese mismo slot ya resuelto, causando el
+ * rechazo real en producción "%Code 63869-GPONRM : Record already exists."
+ * al reintentar. Un running-config real confirmó además que el firmware
+ * acepta el comando de modo SUELTO, sin ningún envoltorio "wan"/"wan-ip"
+ * (ver Informe_Comparacion_Comandos_OMCI_WAN_vs_RunningConfig_Real.md).
+ * `parseZteWanConfiguration()` ya reconocía este formato directo como
+ * `commandStyle: 'WAN_SERVICE'` (rama directPppoe/directDhcp/directStatic)
+ * antes incluso de este cambio -- la lectura siempre esperó esto, solo la
+ * escritura sobraba de comandos.
+ */
 export function buildZteWanCommands(input: ConfigureOnuWanParams): string[] {
   validateOmciWanParams(input);
   const p = input.profile;
   const mode = input.wanMode || 'PPPOE';
 
   if (mode === 'DHCP') {
-    if (p.commandStyle === 'WAN_SERVICE') {
-      return [
-        `wan ${p.wanIndex} ethuni ${p.ethUniPorts} ssid ${p.ssidPorts} service internet`,
-        `wan ${p.wanIndex} service internet host ${p.hostId} dhcp`,
-        `ip-host ${p.hostId} dhcp-enable enable ping-response enable traceroute-response enable`,
-        `vlan wan ${p.wanIndex} mode tag vlan ${p.serviceVlan}`,
-      ];
-    }
     return [`ip-host ${p.hostId} dhcp-enable enable ping-response enable traceroute-response enable`];
   }
 
   if (mode === 'STATIC') {
-    if (p.commandStyle === 'WAN_SERVICE') {
-      return [
-        `wan ${p.wanIndex} ethuni ${p.ethUniPorts} ssid ${p.ssidPorts} service internet`,
-        `wan ${p.wanIndex} service internet host ${p.hostId} static`,
-        `ip-host ${p.hostId} ip ${input.wanStaticIp} mask ${input.wanStaticMask} gateway ${input.wanStaticGw} ping-response enable traceroute-response enable`,
-        `vlan wan ${p.wanIndex} mode tag vlan ${p.serviceVlan}`,
-      ];
-    }
     return [`ip-host ${p.hostId} ip ${input.wanStaticIp} mask ${input.wanStaticMask} gateway ${input.wanStaticGw} ping-response enable traceroute-response enable`];
   }
 
   // mode === 'PPPOE'
   if (p.commandStyle === 'WAN_SERVICE') {
-    return [
-      `wan ${p.wanIndex} ethuni ${p.ethUniPorts} ssid ${p.ssidPorts} service internet`,
-      `wan ${p.wanIndex} service internet host ${p.hostId} pppoe`,
-      `pppoe ${p.hostId} nat enable user ${input.username} password ${input.password}`,
-      `vlan wan ${p.wanIndex} mode tag vlan ${p.serviceVlan}`,
-    ];
+    return [`pppoe ${p.hostId} nat enable user ${input.username} password ${input.password}`];
   }
   const auth = p.auth === 'auto' ? '' : ` auth ${p.auth}`;
   return [`wan-ip ${p.wanIndex} mode pppoe${auth} username ${input.username} password ${input.password} vlan-profile ${p.vlanProfile} host ${p.hostId}`];
@@ -337,11 +347,28 @@ export async function configureOnuWanWithSession(session: ZteSessionLike, input:
     throw new BadRequestException('El IP-host elegido ya está vinculado a otra WAN de esta ONU.');
   }
   const commands = buildZteWanCommands(input);
+  // Limpieza preparatoria (best-effort, nunca fatal, no cuenta como
+  // "writing"): hasta el 2026-12-04 el estilo WAN_SERVICE sí mandaba "wan N
+  // ethuni/service ...", que pudo haber quedado a medio aplicar en un
+  // intento previo (bug real, OLT_AZUA_CENTRO_C300, ONU ZTEGC288E7C5) -- se
+  // desenlaza por si acaso antes de aplicar el comando directo, igual que
+  // "no service-port N" en authorizeOnu(). Si nunca existió nada que borrar,
+  // la OLT simplemente responde "no existe" y se ignora.
+  const teardownCmd = `no wan ${p.wanIndex}`;
+  const prelude = p.commandStyle === 'WAN_SERVICE' ? [teardownCmd] : [];
   let writing = false;
   try {
     const closing = p.commandStyle === 'WAN_SERVICE' ? ['end', 'write'] : ['exit', 'exit', 'write'];
-    for (const cmd of ['configure terminal', `pon-onu-mng ${input.onuInterface}`, ...commands, ...closing]) {
+    for (const cmd of ['configure terminal', `pon-onu-mng ${input.onuInterface}`, ...prelude, ...commands, ...closing]) {
       if (commands.includes(cmd)) writing = true;
+      if (cmd === teardownCmd) {
+        try {
+          await session.executeCommand(cmd);
+        } catch {
+          /* best-effort */
+        }
+        continue;
+      }
       const output = await session.executeCommand(cmd);
       if (!isOltErrorResponse(output)) continue;
 
@@ -358,7 +385,7 @@ export async function configureOnuWanWithSession(session: ZteSessionLike, input:
       // criterio que SWITCHPORT_BIND_RE en authorizeOnu() (zte-c320.driver.ts).
       if (isWanBindingCommand(cmd, p.wanIndex)) {
         try {
-          await session.executeCommand(wanTeardownCommand(cmd, p.wanIndex));
+          await session.executeCommand(wanTeardownCommand(p.wanIndex));
         } catch {
           /* best-effort */
         }
