@@ -318,14 +318,21 @@ export async function getAuthorizedOnusWithSession(
 /**
  * Consulta la configuración activa de una sub-interfaz de ONU (ej. gpon-onu_1/2/15:1)
  * para extraer name (cliente) y description (zona/fecha) directamente de la OLT.
+ *
+ * También trae el texto crudo del bloque OMCI ("show onu running config
+ * <iface>" -- flow/switchport-bind/ip-host/pppoe/tr069-mgmt, distinto de la
+ * capa de transporte de arriba) para la pestaña Auditoría -- mismo comando
+ * que ya usa `previewTr069Plan` internamente, acá se conserva el texto en
+ * vez de descartarlo. Best-effort: si falla, no afecta la lectura principal.
  */
 export async function getOnuRunningConfigWithSession(
   session: ZteSessionLike,
   onuInterface: string,
 ): Promise<OnuRunningConfigResult> {
   const output = await session.executeCommand(`show running-config interface ${onuInterface}`, 15000);
+  const omciConfigRaw = await session.executeCommand(`show onu running config ${onuInterface}`, 10000).catch(() => undefined);
   const parsed = parseOnuRunningConfig(output);
-  return { ...parsed, raw: output };
+  return { ...parsed, raw: output, omciConfigRaw };
 }
 
 /**

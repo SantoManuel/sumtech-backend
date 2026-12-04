@@ -524,6 +524,8 @@ export interface OnuRunningConfigResult {
   name?: string;
   description?: string;
   raw?: string;
+  /** Texto crudo de "show onu running config <iface>" -- bloque OMCI (flow/switchport-bind/ip-host/pppoe/tr069-mgmt), distinto de `raw` (capa de transporte: tcont/gemport/service-port). Solo ZTE lo captura hoy. */
+  omciConfigRaw?: string;
   metadata?: {
     zone?: string;
     latitude?: string;

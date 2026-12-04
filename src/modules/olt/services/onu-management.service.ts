@@ -6,6 +6,7 @@ import { redactOltCli } from '../utils/redact-olt-cli';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, MoreThanOrEqual, Not, In, SelectQueryBuilder } from 'typeorm';
 import { findFirstFreeOnuId } from '../drivers/zte-c320-parsers';
+import { toOnuInterfaceName } from '../drivers/zte-c320-provisioning-scripts';
 import { OnuEntity } from '../entities/onu.entity';
 import { OnuServiceConfigEntity } from '../entities/onu-service-config.entity';
 import { OnuOpticalHistoryEntity } from '../entities/onu-optical-history.entity';
@@ -1030,7 +1031,8 @@ export class OnuManagementService {
     }
 
     const NOT_SUPPORTED = 'NOT_SUPPORTED';
-    const [detailInfoResult, ipHostResult, wanIpResult, tr069MgmtResult, macTableResult] = await withOltTelnetLock(onu.olt.id, async () => {
+    const onuInterface = toOnuInterfaceName(ponInterface, onuId);
+    const [detailInfoResult, ipHostResult, wanIpResult, tr069MgmtResult, macTableResult, runningConfigResult] = await withOltTelnetLock(onu.olt.id, async () => {
       const settle = async <T>(fn: () => Promise<T>): Promise<PromiseSettledResult<T>> => {
         try { return { status: 'fulfilled', value: await fn() }; }
         catch (reason) { return { status: 'rejected', reason }; }
@@ -1041,6 +1043,12 @@ export class OnuManagementService {
         await settle(() => driver.getOnuWanIp ? driver.getOnuWanIp(connParams, ponInterface, onuId) : Promise.reject(new Error(NOT_SUPPORTED))),
         await settle(() => driver.getOnuTr069MgmtInfo ? driver.getOnuTr069MgmtInfo(connParams, ponInterface, onuId) : Promise.reject(new Error(NOT_SUPPORTED))),
         await settle(() => driver.getOnuMacTable ? driver.getOnuMacTable(connParams, ponInterface, onuId) : Promise.reject(new Error(NOT_SUPPORTED))),
+        // Texto crudo de "show running-config interface"/"show onu running
+        // config" para la pestaña Auditoría (ver
+        // Plan_Implementacion_Auditoria_RunningConfig_Crudo.md) -- ambos
+        // comandos ya corrían en otros flujos (previewTr069Plan, lectura de
+        // WAN) pero descartaban el texto; acá se conserva para mostrarlo.
+        await settle(() => driver.getOnuRunningConfig ? driver.getOnuRunningConfig(connParams, onuInterface) : Promise.reject(new Error(NOT_SUPPORTED))),
       ] as const;
     });
 
@@ -1049,6 +1057,7 @@ export class OnuManagementService {
     const wanIp = wanIpResult.status === 'fulfilled' ? wanIpResult.value : undefined;
     const tr069Mgmt = tr069MgmtResult.status === 'fulfilled' ? tr069MgmtResult.value : undefined;
     const macTable = macTableResult.status === 'fulfilled' ? macTableResult.value : undefined;
+    const runningConfig = runningConfigResult.status === 'fulfilled' ? runningConfigResult.value : undefined;
     if (ipHost && this.identity) await this.identity.recordManagementMac(onu.id, ipHost.managementMac);
 
     const findings: ProvisioningAuditFinding[] = [];
@@ -1060,6 +1069,7 @@ export class OnuManagementService {
       ['getOnuWanIp', wanIpResult],
       ['getOnuTr069MgmtInfo', tr069MgmtResult],
       ['getOnuMacTable', macTableResult],
+      ['getOnuRunningConfig', runningConfigResult],
     ];
     for (const [label, result] of namedResults) {
       if (result.status === 'rejected') {
@@ -1236,7 +1246,7 @@ export class OnuManagementService {
       findings.push({ severity: 'INFO', message: 'No se detectaron discrepancias conocidas en esta auditoría.' });
     }
 
-    return { vendor: onu.olt.vendor, findings, detailInfo, ipHost, wanIp, tr069Mgmt, macTable, unsupported };
+    return { vendor: onu.olt.vendor, findings, detailInfo, ipHost, wanIp, tr069Mgmt, macTable, runningConfig, unsupported };
   }
 
   /** Resuelve driver/connParams/ponInterface/onuId -- mismo criterio que `getProvisioningAudit()`. */

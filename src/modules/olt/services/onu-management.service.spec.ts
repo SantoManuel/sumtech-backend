@@ -1033,13 +1033,36 @@ describe('OnuManagementService', () => {
       delete zteDriver.getOnuWanIp;
       delete zteDriver.getOnuTr069MgmtInfo;
       delete zteDriver.getOnuMacTable;
+      delete zteDriver.getOnuRunningConfig;
 
       const result = await service.getProvisioningAudit('onu-uuid-1');
 
       expect(result.unsupported).toEqual(
-        expect.arrayContaining(['getOnuDetailInfo', 'getOnuIpHost', 'getOnuWanIp', 'getOnuTr069MgmtInfo', 'getOnuMacTable']),
+        expect.arrayContaining(['getOnuDetailInfo', 'getOnuIpHost', 'getOnuWanIp', 'getOnuTr069MgmtInfo', 'getOnuMacTable', 'getOnuRunningConfig']),
       );
       expect(result.findings.every((f) => f.severity !== 'CRITICAL')).toBe(true);
+      expect(result.runningConfig).toBeUndefined();
+    });
+
+    it('incluye el running-config crudo (transporte + OMCI) para ZTE (ver Plan_Implementacion_Auditoria_RunningConfig_Crudo.md)', async () => {
+      onuRepo.findOne.mockResolvedValue(auditOnu);
+      zteDriver.getOnuDetailInfo.mockResolvedValue({ type: 'HUAWEY-BT546XG-TR069', configState: 'success', phaseState: 'working', raw: '' });
+      zteDriver.getOnuIpHost.mockResolvedValue({ mgmtIp: '10.46.0.247', serviceIp: '10.46.10.15', ipHostFound: true, raw: '' });
+      zteDriver.getOnuWanIp.mockResolvedValue({ raw: '' });
+      zteDriver.getOnuTr069MgmtInfo.mockResolvedValue({ acsUrl: 'http://10.254.0.1:7547', raw: '' });
+      zteDriver.getOnuMacTable.mockResolvedValue([{ mac: 'aa', vlan: 400 }, { mac: 'bb', vlan: 4069 }]);
+      zteDriver.getOnuRunningConfig.mockResolvedValue({
+        name: 'ONU-3', servicePorts: [{ id: 1, vport: 1, userVlan: 400, vlan: 400 }],
+        raw: 'interface gpon-onu_1/2/6:3\n  name ONU-3\n!',
+        omciConfigRaw: 'pon-onu-mng gpon-onu_1/2/6:3\n  pppoe 1 nat enable user tt4 password tt4\n!',
+      });
+
+      const result = await service.getProvisioningAudit('onu-uuid-1');
+
+      expect(zteDriver.getOnuRunningConfig).toHaveBeenCalledWith(expect.anything(), 'gpon-onu_1/2/6:3');
+      expect(result.runningConfig?.raw).toContain('interface gpon-onu_1/2/6:3');
+      expect(result.runningConfig?.omciConfigRaw).toContain('pppoe 1 nat enable user tt4 password tt4');
+      expect(result.unsupported).not.toContain('getOnuRunningConfig');
     });
 
     it('audita una ONU en OLT HiOSO (EPON) detectando configuración vacía y saturación óptica', async () => {

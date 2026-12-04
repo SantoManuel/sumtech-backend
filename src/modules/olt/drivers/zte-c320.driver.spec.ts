@@ -870,7 +870,13 @@ interface gpon-onu_1/2/15:1
   name Juan_Perez
   description Sector_Norte
 !`;
-      const executeCommand = jest.fn().mockResolvedValue(mockConfig);
+      const mockOmciConfig = `
+pon-onu-mng gpon-onu_1/2/15:1
+  pppoe 1 nat enable user tt4 password tt4
+!`;
+      const executeCommand = jest.fn(async (cmd: string) =>
+        cmd.startsWith('show onu running config') ? mockOmciConfig : mockConfig,
+      );
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
         connectAndLogin: jest.fn().mockResolvedValue(undefined),
         executeCommand,
@@ -883,9 +889,36 @@ interface gpon-onu_1/2/15:1
       );
 
       expect(executeCommand).toHaveBeenCalledWith('show running-config interface gpon-onu_1/2/15:1', 15000);
+      expect(executeCommand).toHaveBeenCalledWith('show onu running config gpon-onu_1/2/15:1', 10000);
       expect(res.name).toBe('Juan_Perez');
       expect(res.description).toBe('Sector_Norte');
       expect(res.raw).toBe(mockConfig);
+      expect(res.omciConfigRaw).toBe(mockOmciConfig);
+    });
+
+    it('getOnuRunningConfig(): si "show onu running config" falla, no afecta la lectura principal (name/description/raw) -- best-effort', async () => {
+      const mockConfig = `
+interface gpon-onu_1/2/15:1
+  name Juan_Perez
+!`;
+      const executeCommand = jest.fn(async (cmd: string) => {
+        if (cmd.startsWith('show onu running config')) throw new Error('timeout');
+        return mockConfig;
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const res = await driver.getOnuRunningConfig!(
+        { host: '10.0.0.10', port: 23, username: 'admin', password: 'password' },
+        'gpon-onu_1/2/15:1',
+      );
+
+      expect(res.name).toBe('Juan_Perez');
+      expect(res.raw).toBe(mockConfig);
+      expect(res.omciConfigRaw).toBeUndefined();
     });
 
     it('updateOnuOltInfo() ejecuta la secuencia CLI para actualizar name y description', async () => {
