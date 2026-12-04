@@ -203,6 +203,59 @@ describe('ZTE WAN service recipe supplied for Internet PPPoE', () => {
     expect(session.executeCommand.mock.calls.map(c => c[0])).not.toContain(lines[3]);
   });
 
+  it.each([
+    ['PPPoE', serviceInput, lines],
+    ['DHCP', { ...serviceInput, wanMode: 'DHCP' as const, username: undefined, password: undefined }, [
+      'wan 3 ethuni 1-4 ssid 1-4 service internet', 'wan 3 service internet host 1 dhcp',
+      'ip-host 1 dhcp-enable enable ping-response enable traceroute-response enable', 'vlan wan 3 mode tag vlan 400',
+    ]],
+    ['Estática', { ...serviceInput, wanMode: 'STATIC' as const, username: undefined, password: undefined, wanStaticIp: '192.168.100.50', wanStaticMask: '255.255.255.0', wanStaticGw: '192.168.100.1' }, [
+      'wan 3 ethuni 1-4 ssid 1-4 service internet', 'wan 3 service internet host 1 static',
+      'ip-host 1 ip 192.168.100.50 mask 255.255.255.0 gateway 192.168.100.1 ping-response enable traceroute-response enable', 'vlan wan 3 mode tag vlan 400',
+    ]],
+  ])(
+    'un binding WAN sobrante de un intento anterior ("%%Code 63869 : Record already exists.") se re-enlaza limpio y completa el resto del script -- modo %s (bug real 2026-12-04, ONU ZTEGC288E7C5: el primer intento dejó el binding creado y abortaba en el primer paso sin aplicar credenciales/IP ni VLAN, sin importar el modo)',
+    async (_mode, modeInput, modeLines) => {
+      const session = createSession(dump(modeLines));
+      const original = session.executeCommand.getMockImplementation();
+      let firstAttempt = true;
+      session.executeCommand.mockImplementation(async command => {
+        if (command === modeLines[0] && firstAttempt) {
+          firstAttempt = false;
+          return '%Code 63869-GPONRM : Record already exists.';
+        }
+        return original(command);
+      });
+
+      const result = await configureOnuWanWithSession(session, modeInput);
+
+      expect(result.status).toBe('APPLIED');
+      const commands = session.executeCommand.mock.calls.map(c => c[0]);
+      expect(commands).toContain('no wan 3');
+      expect(commands.filter(c => c === modeLines[0])).toHaveLength(2);
+      expect(commands).toEqual(expect.arrayContaining(modeLines));
+    },
+  );
+
+  it('un binding WAN que sigue rechazado con un error real tras el re-enlace sigue siendo fatal', async () => {
+    const session = createSession();
+    let attempts = 0;
+    session.executeCommand.mockImplementation(async command => {
+      if (command.startsWith('show gpon onu detail-info')) return detail;
+      if (command === 'show running-config' || command.startsWith('show onu running config')) return dump([]);
+      if (command === lines[0]) {
+        attempts += 1;
+        return attempts === 1 ? '%Code 63869-GPONRM : Record already exists.' : '%Code 10: Invalid parameter!';
+      }
+      return '';
+    });
+
+    const result = await configureOnuWanWithSession(session, serviceInput);
+    expect(result.status).toBe('UNKNOWN');
+    expect(result.warning).toContain('re-enlazar');
+    expect(session.executeCommand.mock.calls.map(c => c[0])).toContain('no wan 3');
+  });
+
   it('does not overwrite a PPP host already attached to another WAN', async () => {
     const session = createSession();
     session.executeCommand.mockImplementation(async command => command.startsWith('show gpon onu detail-info') ? detail : dump(['wan 4 service internet host 1 pppoe']));

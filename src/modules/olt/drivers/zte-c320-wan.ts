@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { ConfigureOnuWanParams, OnuOmciWanProfile, OnuWanApplyResult, OnuWanConfiguration } from '../ports/onu-wan.types';
 import { ZteSessionLike } from './zte-telnet-session';
-import { isOltErrorResponse } from './zte-c320-parsers';
+import { isOltErrorResponse, isAlreadyAppliedResponse } from './zte-c320-parsers';
 import { redactOltCli } from '../utils/redact-olt-cli';
 
 export function validateOmciWanParams(input: ConfigureOnuWanParams): void {
@@ -50,6 +50,23 @@ function validPortRange(value?: string): boolean {
   if (!value || !/^[1-4](?:-[1-4])?$/.test(value)) return false;
   const [first, last = first] = value.split('-').map(Number);
   return first <= last;
+}
+
+/**
+ * "wan N ethuni ... service internet" y "wan N service internet host H
+ * <modo>" (estilo WAN_SERVICE) -- o "wan-ip N mode ..." (estilo WAN_IP
+ * legado, solo PPPoE) -- son comandos de BINDING, no de configuración de un
+ * valor: crean el registro que asocia el índice WAN con los puertos
+ * LAN/SSID/host. Ambas líneas son IDÉNTICAS en estructura sin importar el
+ * modo de conexión (PPPoE/DHCP/Estática), solo cambia la palabra final.
+ */
+function isWanBindingCommand(cmd: string, wanIndex: number): boolean {
+  return new RegExp(`^wan ${wanIndex} (?:ethuni|service) `).test(cmd) || new RegExp(`^wan-ip ${wanIndex} mode `).test(cmd);
+}
+
+/** Comando de desenlace correspondiente -- ya usado en la rutina de reseteo de WAN (ver zte-c320-onu-audit.ts). */
+function wanTeardownCommand(cmd: string, wanIndex: number): string {
+  return cmd.startsWith('wan-ip') ? `no wan-ip ${wanIndex}` : `no wan ${wanIndex}`;
 }
 
 function normalizedPorts(value?: string): string | undefined {
@@ -326,10 +343,33 @@ export async function configureOnuWanWithSession(session: ZteSessionLike, input:
     for (const cmd of ['configure terminal', `pon-onu-mng ${input.onuInterface}`, ...commands, ...closing]) {
       if (commands.includes(cmd)) writing = true;
       const output = await session.executeCommand(cmd);
-      if (isOltErrorResponse(output)) {
+      if (!isOltErrorResponse(output)) continue;
+
+      if (!isAlreadyAppliedResponse(output)) {
         const codes = output.match(/%(?:Code|Error)\s+\d+/gi)?.join(', ') || 'rechazo CLI/OMCI';
         throw new Error(`La OLT rechazó la configuración WAN (${codes}).`);
       }
+
+      // "Ya existe" -- mismo idioma recurrente del firmware que authorizeOnu()
+      // ya reconoce (isAlreadyAppliedResponse). En un binding (igual para los
+      // 3 modos de conexión, ver zte-c320-wan.ts §cobertura) NO basta con
+      // tolerar: el binding sobrante puede ser de un intento anterior con
+      // otros puertos LAN/SSID -- se fuerza un re-enlace limpio, mismo
+      // criterio que SWITCHPORT_BIND_RE en authorizeOnu() (zte-c320.driver.ts).
+      if (isWanBindingCommand(cmd, p.wanIndex)) {
+        try {
+          await session.executeCommand(wanTeardownCommand(cmd, p.wanIndex));
+        } catch {
+          /* best-effort */
+        }
+        const retryOutput = await session.executeCommand(cmd);
+        if (isOltErrorResponse(retryOutput) && !isAlreadyAppliedResponse(retryOutput)) {
+          const codes = retryOutput.match(/%(?:Code|Error)\s+\d+/gi)?.join(', ') || 'rechazo CLI/OMCI';
+          throw new Error(`La OLT rechazó re-enlazar la configuración WAN ("${cmd}"): ${codes}.`);
+        }
+      }
+      // Cualquier otro paso (pppoe/ip-host/vlan wan) con "ya existe": no es un
+      // binding, se tolera y se sigue con el resto del script.
     }
     const observed = await getOnuWanConfigurationWithSession(session, input.onuInterface, p.wanIndex);
     const matches = matchesZteWanConfiguration(observed, p, {
