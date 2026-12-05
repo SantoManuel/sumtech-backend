@@ -140,17 +140,17 @@ async function main(): Promise<void> {
 
     console.log(`\n${dryRun ? 'Simulación' : 'Migración'} completa: ${created} túnel(es) ${dryRun ? 'detectado(s)' : 'creado(s)'}, ${skipped} omitido(s).`);
   } finally {
-    // Las DataSources por tenant que abre TenantConnectionManagerService no
-    // quedan registradas como providers de Nest -- app.close() intenta
-    // recorrer sus shutdown hooks igual y falla con "Nest could not find
-    // DataSource element". El trabajo real (arriba) ya se completó e
-    // imprimió su resumen antes de llegar aquí -- este error es solo de
-    // limpieza del proceso, nunca debe reportarse como un fallo de la migración.
-    try {
-      await app.close();
-    } catch (closeErr) {
-      console.warn('(cierre de la aplicación con advertencias -- no afecta el resultado de arriba)', (closeErr as Error).message);
-    }
+    // NestFactory.createApplicationContext(AppModule) levanta TODA la app,
+    // incluidos sus @Cron (escaneo de OLTs, reconciliacion GenieACS, etc.) --
+    // confirmado en vivo (2026-12-05): el trabajo real de arriba terminaba al
+    // instante, pero el proceso quedaba "vivo" 10+ minutos porque esos cron
+    // jobs siguen disparando y app.close() nunca terminaba de limpiarlos (y
+    // ademas revienta con "Nest could not find DataSource element" por las
+    // DataSources por tenant que abre TenantConnectionManagerService, que no
+    // quedan registradas como providers). El trabajo de este script YA
+    // terminó arriba -- forzar la salida es lo correcto para un script de
+    // un solo uso, no un servidor de larga duración.
+    process.exit(0);
   }
 }
 
