@@ -29,6 +29,7 @@
     "shadow-check:routeros": "ts-node src/database/scripts/run-routeros-shadow-check.ts",
     "platform:clean-tenants": "ts-node src/database/scripts/clean-test-tenants.ts",
     "platform:clean-tenants:force": "ts-node src/database/scripts/clean-test-tenants.ts --force",
+    "migrate:legacy-wireguard-tunnels": "ts-node src/database/scripts/migrate_legacy_wireguard_tunnels.ts",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
