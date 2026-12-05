@@ -90,6 +90,19 @@ describe('OnuGenieacsIdentityService', () => {
     await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);
     expect(client.setDeviceTag).not.toHaveBeenCalled();
   });
+  it('never blocks on a stale contract->device link (net.genieacs_devices) unrelated to this ONU -- bug real confirmado (2026-12-05, ONU CMDCDD4D131E): el mismo serial habia quedado satelite-vinculado meses atras a un contrato de prueba ACTIVE ("Test_3"/CTR-394574) sin relacion con esta ONU (que no tiene contrato asignado) -- el funcionamiento tecnico (sync-cpe) no debe depender de si existe o coincide un contrato, solo de si OTRA ONU ya reclama el mismo dispositivo', async () => {
+    onu.contract_id = null;
+    db.query = jest.fn(async (sql: string) =>
+      sql.startsWith('SELECT *') ? [onu]
+      : sql.startsWith('WITH updated') ? [{ id: onu.id }]
+      // Simula la fila de net.genieacs_devices del contrato de prueba no relacionado:
+      // ninguna consulta de "occupied" (ONU directa) la encuentra, porque ya no se
+      // hace ningun JOIN/consulta contra net.genieacs_devices en este chequeo.
+      : []
+    );
+    await expect(service.resolveOnu('onu-1')).resolves.toEqual({ deviceId, method: 'MAC', managementMac: mac, tr069SerialNumber: 'ZTEGC687ABB0234' });
+    expect(client.setDeviceTag).toHaveBeenCalled();
+  });
   it('blocks a MAC that changed between search and document verification', async () => {
     doc.InternetGatewayDevice.WANDevice[1].WANConnectionDevice[1].WANIPConnection[1].MACAddress._value = '2c:b2:72:66:23:ec';
     await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);

@@ -162,13 +162,22 @@ export class OnuGenieacsIdentityService implements OnModuleInit {
         const tenants = await this.platform.getRepository(TenantEntity).find();
         for (const other of tenants) {
           const source = other.id === this.tenant.getTenantId() ? db : await this.connections.getDataSourceForTenant(other);
-          const occupied = await source.query(`SELECT o.id FROM net.onus o LEFT JOIN net.genieacs_devices d ON d.contract_id=o.contract_id
-            WHERE (o.genieacs_device_id=$1 OR d.genieacs_device_id=$1) AND NOT ($2 AND o.id=$3)`,
+          // Solo se verifica contra otras ONUs (conflicto tecnico real: dos
+          // equipos fisicos no pueden compartir una identidad TR-069). El
+          // vinculo contrato->dispositivo (net.genieacs_devices) es un dato
+          // COMERCIAL (WiFi/self-service por contrato, ver resolveForContract())
+          // -- no un requisito para que la resolucion tecnica de identidad por
+          // ONU funcione. Bug real confirmado (2026-12-05, ONU CMDCDD4D131E):
+          // exigir ademas que el contract_id coincidiera bloqueaba con "El
+          // dispositivo ya esta vinculado a otro contrato" a una ONU SIN
+          // contrato asignado, solo porque ese mismo serial habia quedado
+          // satelite-vinculado meses atras a un contrato de prueba activo
+          // ("Test_3") -- una funcionalidad puramente tecnica (sync-cpe) no
+          // deberia depender de si existe o coincide un contrato.
+          const occupied = await source.query(`SELECT o.id FROM net.onus o
+            WHERE o.genieacs_device_id=$1 AND NOT ($2 AND o.id=$3)`,
             [deviceId, other.id === this.tenant.getTenantId(), onuId]);
           if (occupied.length) throw new ConflictException('Existe una vinculacion previa del dispositivo con otra ONU.');
-          const contracts = await source.query(`SELECT id FROM net.genieacs_devices WHERE genieacs_device_id=$1
-            AND NOT ($2 AND contract_id=$3)`, [deviceId, other.id === this.tenant.getTenantId(), onu.contract_id || '00000000-0000-0000-0000-000000000000']);
-          if (contracts.length) throw new ConflictException('El dispositivo ya esta vinculado a otro contrato.');
         }
       }
       await runner.query(`INSERT INTO platform.genieacs_identity_claims(device_id,tenant_id,onu_id,management_mac,method)
