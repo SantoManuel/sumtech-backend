@@ -172,3 +172,23 @@ describe('Bridge authorization and hot switch safety', () => {
     }
   });
 });
+
+
+describe('getHumanPacingDelay -- pausa tras "service-port ... vport ..." para que el vport se asiente antes de "traffic-profile ... vport ..." (bug real confirmado, 2026-12-04, ONU CMDCDD4D131E: "%Code 78701: MsTrafficPrf - The profile does not exist" con un perfil real, ya verificado en vivo)', () => {
+  const { getHumanPacingDelay } = require('./zte-c320-provisioning-scripts');
+
+  it.each([
+    'service-port 1 vport 1 user-vlan 400 vlan 400',
+    'service-port 2 vport 2 user-vlan 46 vlan 46',
+  ])('da 1500ms (igual que "onu ... type ... sn ..." / "pon-onu-mng ...") para "%s"', (cmd) => {
+    expect(getHumanPacingDelay(cmd)).toBe(1500);
+  });
+
+  it('sigue dando la pausa humana estándar (120ms) para comandos de service-port que no crean un vport', () => {
+    expect(getHumanPacingDelay('no service-port 1')).toBe(120);
+  });
+
+  it('no afecta la pausa ya existente de "traffic-profile ... vport ..." (120ms, sin cambios)', () => {
+    expect(getHumanPacingDelay('traffic-profile SMARTOLT-3M-DOWN vport 1 direction egress')).toBe(120);
+  });
+});

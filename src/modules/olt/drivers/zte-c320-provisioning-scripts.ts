@@ -132,6 +132,20 @@ export function getHumanPacingDelay(cmd: string): number {
   if (cmd.startsWith('pon-onu-mng ')) {
     return 1500; // Negociación y apertura de sesión de switch virtual OMCI
   }
+  if (/^service-port \d+ vport \d+ /.test(cmd)) {
+    // Asentamiento del vport recién creado antes de referenciarlo -- bug real
+    // confirmado (2026-12-04, ONU CMDCDD4D131E): "traffic-profile <nombre>
+    // vport 1 direction egress" era rechazado por la OLT con "%Code 78701:
+    // MsTrafficPrf - The profile does not exist" pese a que el nombre SÍ
+    // existe (confirmado por `show gpon profile traffic` justo antes de
+    // aplicarlo) -- el orden ya estaba corregido desde el 2026-10-29
+    // (traffic-profile va DESPUÉS de "service-port ... vport ..."), pero solo
+    // con la pausa humana estándar (120ms) de por medio. Mismo criterio que
+    // "onu ... type ... sn ..." / "pon-onu-mng ..." arriba: la OLT acepta el
+    // comando de inmediato, pero el vport tarda en asentarse internamente
+    // antes de poder referenciarlo desde otro comando.
+    return 1500;
+  }
   if (cmd === 'configure terminal') {
     return 350; // Asentamiento tras banner informativo %Info 20272
   }
