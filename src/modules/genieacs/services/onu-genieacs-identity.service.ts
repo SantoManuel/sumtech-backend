@@ -117,7 +117,24 @@ export class OnuGenieacsIdentityService implements OnModuleInit {
       s.toLowerCase() === String(doc._deviceId?._SerialNumber || '').toLowerCase() || deviceId.toLowerCase().endsWith(`-${s.toLowerCase()}`))) {
       throw new ConflictException('El dispositivo ya no corresponde al serial consultado.');
     }
-    if (mac && !GenieAcsClient.documentHasExactMac(doc, mac)) throw new ConflictException('La MAC de gestion no coincide con el documento actual del dispositivo.');
+    if (mac && !GenieAcsClient.documentHasExactMac(doc, mac)) {
+      // GenieACS solo puebla MAC/IP de las interfaces WAN cuando se le pide
+      // explicitamente (refreshObject -- Connection Request real al equipo),
+      // no en cada Inform periodico -- bug real confirmado (2026-12-04, ONU
+      // CMDCDD4D131E): el equipo reportaba "Online now" en GenieACS pero su
+      // documento tenia MAC/IP vacios, mientras la OLT ya mostraba una MAC e
+      // IP reales en iphost 2. Antes de declarar un conflicto real, se le da
+      // UNA oportunidad de refrescar el documento con el equipo en vivo.
+      try {
+        await this.client.refreshObject(deviceId);
+        doc = await this.client.getDeviceDocument(deviceId);
+      } catch {
+        /* best-effort -- si falla el refresco, se evalua con lo que ya habia */
+      }
+      if (!doc || !GenieAcsClient.documentHasExactMac(doc, mac)) {
+        throw new ConflictException('La MAC de gestion no coincide con el documento actual del dispositivo.');
+      }
+    }
     const runner = this.platform.createQueryRunner();
     await runner.connect();
     try {

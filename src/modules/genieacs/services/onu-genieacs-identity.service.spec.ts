@@ -94,6 +94,32 @@ describe('OnuGenieacsIdentityService', () => {
     doc.InternetGatewayDevice.WANDevice[1].WANConnectionDevice[1].WANIPConnection[1].MACAddress._value = '2c:b2:72:66:23:ec';
     await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);
   });
+  it('refreshes a stale GenieACS document before declaring a MAC conflict -- bug real confirmado (2026-12-04, ONU CMDCDD4D131E): GenieACS solo puebla MAC/IP con refreshObject (Connection Request real), no en cada Inform periodico, asi que el equipo reportaba "Online now" con el documento vacio', async () => {
+    const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: 'ZTEGC687ABB0234' }, _tags: [] };
+    let calls = 0;
+    client.getDeviceDocument = jest.fn().mockImplementation(async () => {
+      calls += 1;
+      return calls === 1 ? staleDoc : doc;
+    });
+    client.refreshObject = jest.fn().mockResolvedValue(undefined);
+    await expect(service.resolveOnu('onu-1')).resolves.toEqual({ deviceId, method: 'MAC', managementMac: mac, tr069SerialNumber: 'ZTEGC687ABB0234' });
+    expect(client.refreshObject).toHaveBeenCalledWith(deviceId);
+    expect(client.getDeviceDocument).toHaveBeenCalledTimes(2);
+  });
+  it('keeps blocking when refreshing GenieACS does not populate the MAC -- a real conflict, not just a stale read', async () => {
+    const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: 'ZTEGC687ABB0234' }, _tags: [] };
+    client.getDeviceDocument = jest.fn().mockResolvedValue(staleDoc);
+    client.refreshObject = jest.fn().mockResolvedValue(undefined);
+    await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);
+    expect(client.refreshObject).toHaveBeenCalledWith(deviceId);
+    expect(client.getDeviceDocument).toHaveBeenCalledTimes(2);
+  });
+  it('still blocks when refreshObject itself fails -- falls back to the document already in hand', async () => {
+    const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: 'ZTEGC687ABB0234' }, _tags: [] };
+    client.getDeviceDocument = jest.fn().mockResolvedValue(staleDoc);
+    client.refreshObject = jest.fn().mockRejectedValue(new Error('timeout'));
+    await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);
+  });
   it('invalidates a previously stored MAC when host 2 no longer has one', async () => {
     await service.recordManagementMac('onu-1');
     expect(db.query).toHaveBeenCalledWith(expect.stringContaining('management_mac_source'), ['onu-1', null]);
