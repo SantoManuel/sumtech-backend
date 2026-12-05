@@ -3055,21 +3055,29 @@ export class OnuManagementService {
       }
       if (profile) {
         if (!tcontProfile) tcontProfile = profile.vendorTcontProfile || undefined;
-        // Bug real confirmado (2026-12-04, ONU con plan "SMARTOLT-400M-UP"):
-        // cuando el perfil del catálogo NO tenía `vendorTrafficProfile`
-        // configurado, acá se inventaba uno ("TRAFFIC-410M", calculado desde
-        // downKbps) para que `ensureTrafficProfileWithSession` lo creara al
-        // vuelo -- válido bajo el criterio "crear si falta" de antes del
-        // 2026-12-04, pero desde que `authorizeOnu()` pasó a "verify-only"
-        // (ver zte-c320.driver.ts) ese nombre inventado NUNCA preexiste en la
-        // OLT, así que la autorización siempre fallaba con "El traffic-profile
-        // X no existe en esta OLT" -- justo cuando el operador había dejado
-        // el selector de bajada en blanco a propósito (confiando en el
-        // default "Por defecto OLT (SMARTOLT-1G-DOWN)" que el modal promete).
-        // Ya no se inventa nada: si el catálogo no trae un traffic-profile
-        // confirmado, se deja sin elegir -- el driver igual asegura el techo
-        // de infraestructura SMARTOLT-1G-DOWN sin depender de este campo.
-        if (!trafficProfile) trafficProfile = profile.vendorTrafficProfile || undefined;
+        // Bug real confirmado dos veces (2026-12-04, planes "SMARTOLT-400M-UP"
+        // y "SMARTOLT-60M-UP"): este bloque solía rellenar trafficProfile
+        // desde `profile.vendorTrafficProfile` -- primero (ronda 1) inventando
+        // un nombre al vuelo ("TRAFFIC-410M", calculado desde downKbps) si el
+        // catálogo no traía uno, y luego (ronda 2, tras quitar esa invención)
+        // confiando igual en el valor YA GUARDADO en `vendorTrafficProfile`,
+        // que en la práctica se escribió con la MISMA fórmula de adivinanza
+        // al importar el perfil (`importDiscoveredSpeedProfile`/
+        // `createSpeedProfile` en olt-catalogs.service.ts) -- nunca fue un
+        // nombre confirmado en vivo contra ESTA OLT. `catalogProfiles` solo
+        // filtra por fabricante (ver getOltProfilesCatalog), así que un
+        // nombre "adivinado" ahí para una OLT puede no existir en otra, ni
+        // siquiera seguir un patrón predecible (ya hay perfiles reales donde
+        // un TCONT "100M" corresponde a un traffic-profile real "108M", no
+        // "100M"). Bajo "verify-only" (ver zte-c320.driver.ts), cualquier
+        // nombre no confirmado SIEMPRE falla con "El traffic-profile X no
+        // existe en esta OLT", justo cuando el operador había dejado el
+        // selector de bajada en blanco a propósito (confiando en el default
+        // "Por defecto OLT (SMARTOLT-1G-DOWN)" que el modal promete). La
+        // ÚNICA fuente confiable de trafficProfile es `dto.trafficProfile`
+        // explícito, elegido por el operador del desplegable confirmado en
+        // vivo -- `speedProfileId` ya NO deriva ningún nombre, solo aporta
+        // downKbps/upKbps como metadata.
         downKbps = profile.downKbps;
         upKbps = profile.upKbps;
       }
