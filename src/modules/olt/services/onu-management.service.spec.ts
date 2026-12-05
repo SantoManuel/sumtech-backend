@@ -1605,7 +1605,7 @@ describe('OnuManagementService', () => {
       );
     });
 
-    it('genera trafficProfile con la convención "TRAFFIC-<Mbps>M" si el perfil NO tiene vendorTrafficProfile configurado -- bug real confirmado en producción (2026-10-22): los ~40 perfiles "SMARTOLT-*-UP" importados por descubrimiento TCONT nunca lo traían, así que el cliente quedaba con la bajada sin gestionar en la OLT', async () => {
+    it('ya NO inventa un trafficProfile ("TRAFFIC-<Mbps>M") si el perfil del catálogo no tiene vendorTrafficProfile configurado -- bug real confirmado (2026-12-04, plan "SMARTOLT-400M-UP"): ese nombre inventado nunca preexiste en la OLT, así que desde que authorizeOnu() es "verify-only" (ver zte-c320.driver.ts) la autorización siempre fallaba con "El traffic-profile X no existe en esta OLT" aunque el operador hubiera dejado el selector de bajada en blanco a propósito. Ahora se deja sin elegir -- el driver igual asegura el techo de infraestructura SMARTOLT-1G-DOWN sin depender de este campo', async () => {
       onuRepo.findOne.mockResolvedValue({ ...mockOnu, status: 'UNCONFIGURED' });
       zteDriver.authorizeOnu.mockResolvedValue({ ok: true });
       speedProfileRepo.findOneBy.mockResolvedValueOnce({
@@ -1629,7 +1629,7 @@ describe('OnuManagementService', () => {
       expect(zteDriver.authorizeOnu).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
-          trafficProfile: 'TRAFFIC-100M',
+          trafficProfile: undefined,
           downKbps: 102400,
         }),
       );

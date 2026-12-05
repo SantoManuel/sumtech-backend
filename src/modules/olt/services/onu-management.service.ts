@@ -3055,10 +3055,21 @@ export class OnuManagementService {
       }
       if (profile) {
         if (!tcontProfile) tcontProfile = profile.vendorTcontProfile || undefined;
-        if (!trafficProfile) {
-          trafficProfile =
-            profile.vendorTrafficProfile || `TRAFFIC-${Math.round(profile.downKbps / 1024)}M`;
-        }
+        // Bug real confirmado (2026-12-04, ONU con plan "SMARTOLT-400M-UP"):
+        // cuando el perfil del catálogo NO tenía `vendorTrafficProfile`
+        // configurado, acá se inventaba uno ("TRAFFIC-410M", calculado desde
+        // downKbps) para que `ensureTrafficProfileWithSession` lo creara al
+        // vuelo -- válido bajo el criterio "crear si falta" de antes del
+        // 2026-12-04, pero desde que `authorizeOnu()` pasó a "verify-only"
+        // (ver zte-c320.driver.ts) ese nombre inventado NUNCA preexiste en la
+        // OLT, así que la autorización siempre fallaba con "El traffic-profile
+        // X no existe en esta OLT" -- justo cuando el operador había dejado
+        // el selector de bajada en blanco a propósito (confiando en el
+        // default "Por defecto OLT (SMARTOLT-1G-DOWN)" que el modal promete).
+        // Ya no se inventa nada: si el catálogo no trae un traffic-profile
+        // confirmado, se deja sin elegir -- el driver igual asegura el techo
+        // de infraestructura SMARTOLT-1G-DOWN sin depender de este campo.
+        if (!trafficProfile) trafficProfile = profile.vendorTrafficProfile || undefined;
         downKbps = profile.downKbps;
         upKbps = profile.upKbps;
       }
