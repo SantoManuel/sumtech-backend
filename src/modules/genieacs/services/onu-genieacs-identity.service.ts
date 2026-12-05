@@ -117,14 +117,26 @@ export class OnuGenieacsIdentityService implements OnModuleInit {
       s.toLowerCase() === String(doc._deviceId?._SerialNumber || '').toLowerCase() || deviceId.toLowerCase().endsWith(`-${s.toLowerCase()}`))) {
       throw new ConflictException('El dispositivo ya no corresponde al serial consultado.');
     }
-    if (mac && !GenieAcsClient.documentHasExactMac(doc, mac)) {
+    // Bug real confirmado (2026-12-05, ONU CMDCDD4D131E): este chequeo se
+    // ejecutaba sin importar si `method` era 'SERIAL' o 'MAC' -- exigiendo
+    // que la MAC TAMBIEN coincidiera aunque el serial YA hubiera identificado
+    // el dispositivo correcto sin ninguna ambiguedad (`findDeviceBySerial`
+    // es una busqueda exacta). La MAC es solo el mecanismo de respaldo para
+    // identificar ONUs EPON/HiOSO cuyo "serial" en Sumtech en realidad es una
+    // MAC (ver comentario de MAC_ADDRESS_PATHS) -- cuando el serial ya
+    // resolvio la identidad, exigir ademas que la MAC coincida es una
+    // segunda prueba redundante que puede fallar por razones ajenas a la
+    // identidad real (un modelo de ONT que nunca expone esa MAC por TR-069,
+    // una lectura momentaneamente desactualizada en la OLT, etc.) y bloqueaba
+    // sin motivo real una identidad ya confirmada.
+    if (method === 'MAC' && mac && !GenieAcsClient.documentHasExactMac(doc, mac)) {
       // GenieACS solo puebla MAC/IP de las interfaces WAN cuando se le pide
       // explicitamente (refreshObject -- Connection Request real al equipo),
-      // no en cada Inform periodico -- bug real confirmado (2026-12-04, ONU
-      // CMDCDD4D131E): el equipo reportaba "Online now" en GenieACS pero su
-      // documento tenia MAC/IP vacios, mientras la OLT ya mostraba una MAC e
-      // IP reales en iphost 2. Antes de declarar un conflicto real, se le da
-      // UNA oportunidad de refrescar el documento con el equipo en vivo.
+      // no en cada Inform periodico -- antes de declarar un conflicto real,
+      // se le da UNA oportunidad de refrescar el documento con el equipo en
+      // vivo. Acá SÍ se bloquea sin excepcion si sigue sin coincidir: en este
+      // camino la MAC es la UNICA prueba de identidad (no hubo match de
+      // serial), así que si no se puede confirmar, no hay identidad confiable.
       try {
         await this.client.refreshObject(deviceId);
         doc = await this.client.getDeviceDocument(deviceId);

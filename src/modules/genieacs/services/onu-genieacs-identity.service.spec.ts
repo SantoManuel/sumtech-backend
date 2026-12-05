@@ -106,7 +106,7 @@ describe('OnuGenieacsIdentityService', () => {
     expect(client.refreshObject).toHaveBeenCalledWith(deviceId);
     expect(client.getDeviceDocument).toHaveBeenCalledTimes(2);
   });
-  it('keeps blocking when refreshing GenieACS does not populate the MAC -- a real conflict, not just a stale read', async () => {
+  it('still blocks when identity relies only on the MAC (method MAC, no serial match) and the document never confirms it even after refreshing -- in this path the MAC is the ONLY proof of identity', async () => {
     const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: 'ZTEGC687ABB0234' }, _tags: [] };
     client.getDeviceDocument = jest.fn().mockResolvedValue(staleDoc);
     client.refreshObject = jest.fn().mockResolvedValue(undefined);
@@ -114,11 +114,19 @@ describe('OnuGenieacsIdentityService', () => {
     expect(client.refreshObject).toHaveBeenCalledWith(deviceId);
     expect(client.getDeviceDocument).toHaveBeenCalledTimes(2);
   });
-  it('still blocks when refreshObject itself fails -- falls back to the document already in hand', async () => {
+  it('still blocks when refreshObject itself fails and identity relies only on the MAC', async () => {
     const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: 'ZTEGC687ABB0234' }, _tags: [] };
     client.getDeviceDocument = jest.fn().mockResolvedValue(staleDoc);
     client.refreshObject = jest.fn().mockRejectedValue(new Error('timeout'));
     await expect(service.resolveOnu('onu-1')).rejects.toThrow(ConflictException);
+  });
+  it('never blocks on a MAC mismatch when the serial already resolved the identity unambiguously -- bug real confirmado (2026-12-05, ONU CMDCDD4D131E): el chequeo de MAC se exigia incluso cuando el serial YA identifico el dispositivo correcto sin ambiguedad, bloqueando equipos (ej. un HG8546M-XPON marca OEM "CMDC") que nunca exponen su MAC de gestion por TR-069', async () => {
+    client.findDeviceBySerial.mockResolvedValue(deviceId);
+    client.refreshObject = jest.fn();
+    const staleDoc = { _id: deviceId, _deviceId: { _SerialNumber: onu.serial_number }, _tags: [] };
+    client.getDeviceDocument = jest.fn().mockResolvedValue(staleDoc);
+    await expect(service.resolveOnu('onu-1')).resolves.toEqual({ deviceId, method: 'SERIAL', managementMac: mac, tr069SerialNumber: onu.serial_number });
+    expect(client.refreshObject).not.toHaveBeenCalled();
   });
   it('invalidates a previously stored MAC when host 2 no longer has one', async () => {
     await service.recordManagementMac('onu-1');

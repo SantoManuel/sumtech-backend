@@ -77,6 +77,7 @@ export class GenieAcsClient {
       return normalizeDeviceMac(node?._value) === mac;
     });
   }
+
   // Certificado autofirmado del servidor GenieACS de Sumtech (ver Fase 00) —
   // no es una recomendación general, es la realidad operativa de este stack.
   private static readonly insecureHttpsAgent = new https.Agent({ rejectUnauthorized: false });
