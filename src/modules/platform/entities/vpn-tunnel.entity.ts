@@ -30,6 +30,8 @@ export class VpnTunnelEntity {
   @Column({ name: 'last_checked_at', type: 'timestamptz', nullable: true }) lastCheckedAt: Date | null;
   @Column({ type: 'jsonb', default: () => "'{}'" }) checks: Record<string, unknown>;
   @Column({ name: 'allowed_ports', type: 'jsonb', default: () => "'[]'" }) allowedPorts: number[];
+  /** CIDRs extra permitidos al peer WireGuard (gestión de OLT, portal de suspensión, etc.), además de assignedIp/32. Null = solo assignedIp/32. */
+  @Column({ name: 'allowed_ips', type: 'text', nullable: true }) allowedIps: string | null;
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' }) updatedAt: Date;
 }

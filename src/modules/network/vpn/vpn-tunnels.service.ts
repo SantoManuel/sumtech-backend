@@ -172,6 +172,13 @@ export class VpnTunnelsService {
           localIp: t.localIp, publicKey: t.publicKey, username: t.username,
           password: t.passwordEnc ? decryptCredential(t.passwordEnc) : undefined,
           ports: t.allowedPorts, enabled: true,
+          // Sin esto, el agente reduce las allowed-ips del peer WireGuard al
+          // /32 por defecto en cuanto nadie más lo haya tocado antes (ver
+          // [[sumtech_wg_agent]] upsertTunnel: allowedIps nunca viajaba en
+          // este payload, así que un túnel importado con redes extra
+          // (gestión de OLT, portal) las perdía en la primera reconciliación
+          // futura -- apply() corre en CADA "Verificar", de cualquier túnel).
+          ...(t.allowedIps ? { allowedIps: t.allowedIps } : {}),
         });
         t.lastError = null;
         if (t.status === 'ERROR' || t.status === 'PENDING' || t.status === 'DISABLED') t.status = 'READY';
