@@ -30,6 +30,7 @@
     "platform:clean-tenants": "ts-node src/database/scripts/clean-test-tenants.ts",
     "platform:clean-tenants:force": "ts-node src/database/scripts/clean-test-tenants.ts --force",
     "migrate:legacy-wireguard-tunnels": "ts-node src/database/scripts/migrate_legacy_wireguard_tunnels.ts",
+    "create:tabara-abajo-tunnel": "ts-node src/database/scripts/create_tabara_abajo_managed_tunnel.ts",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
