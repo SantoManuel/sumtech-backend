@@ -33,6 +33,7 @@
     "create:tabara-abajo-tunnel": "ts-node src/database/scripts/create_tabara_abajo_managed_tunnel.ts",
     "apply:tabara-abajo-tunnel": "ts-node src/database/scripts/apply_tabara_abajo_managed_tunnel.ts",
     "fix:tabara-abajo-allowed-ips": "ts-node src/database/scripts/fix_tabara_abajo_allowed_ips.ts",
+    "fix:las-yayas-allowed-ips": "ts-node src/database/scripts/fix_las_yayas_allowed_ips.ts",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",

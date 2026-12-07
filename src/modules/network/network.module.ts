@@ -138,6 +138,7 @@ import { PendingOperationsController } from './pending-operations.controller';
     NapManagementService,
     GisTopologyService,
     InterfaceTrafficService,
+    RouterOsClientResolverService,
   ],
 })
 export class NetworkModule {}

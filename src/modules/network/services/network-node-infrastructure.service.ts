@@ -35,7 +35,7 @@ export interface EnsurePppoeServerForVlanOptions {
 }
 
 /** "10.20.0.1/24" -> "10.20.0.0/24" (dirección de red, requerida por /ip/dhcp-server/network). */
-function networkAddressFromGatewayCidr(gatewayCidr: string): string {
+export function networkAddressFromGatewayCidr(gatewayCidr: string): string {
   const [ip, prefixStr] = gatewayCidr.split('/');
   const prefix = parseInt(prefixStr, 10);
   if (!ip || Number.isNaN(prefix)) {

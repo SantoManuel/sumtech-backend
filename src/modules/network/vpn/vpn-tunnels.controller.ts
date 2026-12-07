@@ -7,6 +7,7 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { Role } from '../../../common/enums/role.enum';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { VpnTunnelsService } from './vpn-tunnels.service';
+import { Tr069BridgeService } from './tr069-bridge.service';
 import { CreateVpnTunnelDto, VpnEnabledDto } from './vpn-tunnel.dto';
 
 @Controller('network/vpn-tunnels')
@@ -14,7 +15,7 @@ import { CreateVpnTunnelDto, VpnEnabledDto } from './vpn-tunnel.dto';
 @RequireFeature('MIKROTIK')
 @Roles(Role.ADMIN, Role.GERENTE)
 export class VpnTunnelsController {
-  constructor(private readonly service: VpnTunnelsService) {}
+  constructor(private readonly service: VpnTunnelsService, private readonly tr069Bridge: Tr069BridgeService) {}
   @Get() list() { return this.service.list(); }
   @Get('capabilities') capabilities() { return this.service.capabilities(); }
   @Post('import-existing') importExisting() { return this.service.importExisting(); }
@@ -27,4 +28,6 @@ export class VpnTunnelsController {
   @Post(':id/rotate') rotate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.service.rotate(id, actorId); }
   @Post(':id/apply-router') @Roles(Role.ADMIN) applyRouter(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.service.applyToRouter(id, actorId); }
   @Put(':id/enabled') enabled(@Param('id', ParseUUIDPipe) id: string, @Body() dto: VpnEnabledDto, @CurrentUser('sub') actorId?: string) { return this.service.setEnabled(id, dto.enabled, actorId); }
+  @Get(':id/tr069-bridge') tr069BridgeStatus(@Param('id', ParseUUIDPipe) id: string) { return this.tr069Bridge.status(id); }
+  @Post(':id/tr069-bridge') tr069BridgeEnsure(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.tr069Bridge.ensure(id, actorId); }
 }
