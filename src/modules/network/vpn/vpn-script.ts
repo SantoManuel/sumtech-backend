@@ -57,6 +57,40 @@ export function buildVpnScript(t: VpnTunnelEntity, secret: string, management: {
     '  } else={', `    /ip firewall filter add chain=input action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} protocol=tcp dst-port=${q(ports)} comment=${fwLabel}`, '  }', '}',
     `:if ([:len [/ip firewall filter find where comment=${q(`Sumtech VPN forward ${t.id}`)}]] = 0) do={`,
     `  /ip firewall filter add chain=forward action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} connection-nat-state=dstnat comment=${q(`Sumtech VPN forward ${t.id}`)} place-before=0`,
-    '}', ':put "Tunel configurado. Vuelve a Sumtech y pulsa Verificar."');
+    '}');
+
+  // Auto-recuperacion: si el equipo pierde contacto con el hub (cambio de WAN,
+  // IP dinamica, etc.) sin esto el tunel puede quedar colgado indefinidamente
+  // hasta que alguien reinicie la interfaz a mano.
+  const watchLabel = q(`Sumtech VPN watchdog ${t.id}`);
+  const ifaceKind = t.type === 'SSTP' ? 'sstp-client' : 'wireguard';
+  const downScript = `/log warning "[Sumtech Watchdog] Tunel caido. Reiniciando ${t.interfaceName}..."; /interface ${ifaceKind} disable ${t.interfaceName}; :delay 2s; /interface ${ifaceKind} enable ${t.interfaceName}`;
+  const upScript = `/log info "[Sumtech Watchdog] Tunel restablecido con el Hub."`;
+  lines.push(
+    `:if ([:len [/tool netwatch find where comment=${watchLabel}]] = 0) do={`,
+    `  /tool netwatch add host=${q(t.localIp)} interval=30s timeout=3s comment=${watchLabel} down-script=${q(downScript)} up-script=${q(upScript)}`,
+    '} else={',
+    `  /tool netwatch set [find where comment=${watchLabel}] host=${q(t.localIp)} interval=30s timeout=3s down-script=${q(downScript)} up-script=${q(upScript)}`,
+    '}',
+  );
+
+  // Bypass de balanceo Multi-WAN (mangle): garantiza que el trafico hacia el
+  // servidor central nunca se desvie por PCC ni por un enlace secundario caido.
+  const multiwanLabel = q(`Sumtech VPN multiwan ${t.id}`);
+  lines.push(
+    `:if ([:len [/ip firewall mangle find where comment=${multiwanLabel}]] = 0) do={`,
+    '  :local firstMangleId ""',
+    '  :foreach ruleId in=[/ip firewall mangle find where chain="output"] do={',
+    '    :if ($firstMangleId = "") do={ :set firstMangleId $ruleId }',
+    '  }',
+    '  :if ($firstMangleId != "") do={',
+    `    /ip firewall mangle add chain=output dst-address=${q(t.serverHost)} action=accept place-before=$firstMangleId comment=${multiwanLabel}`,
+    '  } else={',
+    `    /ip firewall mangle add chain=output dst-address=${q(t.serverHost)} action=accept comment=${multiwanLabel}`,
+    '  }',
+    '}',
+  );
+
+  lines.push(':put "Tunel configurado. Vuelve a Sumtech y pulsa Verificar."');
   return `${lines.join('\n')}\n`;
 }

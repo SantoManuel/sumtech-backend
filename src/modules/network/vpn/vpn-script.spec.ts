@@ -30,4 +30,18 @@ describe('VPN script', () => {
     expect(script.match(/:if \(\[:len/g)!.length).toBeGreaterThanOrEqual(4);
     expect(script).not.toContain('0.0.0.0/0');
   });
+  it('installs a netwatch watchdog that restarts the wireguard interface on drop', () => {
+    const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
+    expect(script).toContain('/tool netwatch add host="10.253.0.1" interval=30s timeout=3s');
+    expect(script).toContain('/interface wireguard disable st-11111111; :delay 2s; /interface wireguard enable st-11111111');
+  });
+  it('installs a netwatch watchdog that restarts the sstp-client interface on drop', () => {
+    const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
+    expect(script).toContain('/interface sstp-client disable st-11111111; :delay 2s; /interface sstp-client enable st-11111111');
+  });
+  it('bypasses multi-WAN load-balancing for traffic to the hub', () => {
+    const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
+    expect(script).toContain('/ip firewall mangle add chain=output dst-address="66.94.107.219" action=accept');
+    expect(script).toContain('place-before=$firstMangleId');
+  });
 });
