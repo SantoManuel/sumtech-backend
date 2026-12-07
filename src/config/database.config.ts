@@ -95,6 +95,7 @@ import { OltMetricEntity } from '../modules/olt/entities/olt-metric.entity';
 import { OnuOpticalHistoryEntity } from '../modules/olt/entities/onu-optical-history.entity';
 import { NapBoxEntity } from '../modules/network/entities/nap-box.entity';
 import { NapPortEntity } from '../modules/network/entities/nap-port.entity';
+import { OnuAcsBatchEntity } from '../modules/olt/entities/onu-acs-batch.entity';
 
 export const entities = [
   // geo
@@ -195,6 +196,7 @@ export const entities = [
   VlanEntity,
   OltMetricEntity,
   OnuOpticalHistoryEntity,
+  OnuAcsBatchEntity,
   // ODN (planta externa)
   NapBoxEntity,
   NapPortEntity,
