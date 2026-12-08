@@ -6,6 +6,8 @@ import { VpnTunnelEntity } from '../../platform/entities/vpn-tunnel.entity';
 import { NetworkNodeEntity } from '../entities/network-node.entity';
 import { NetworkNodeVlanEntity } from '../entities/network-node-vlan.entity';
 import { OltEntity } from '../../olt/entities/olt.entity';
+import { Tr069NetworkEntity } from '../../olt/entities/tr069-network.entity';
+import { OnuServiceConfigEntity } from '../../olt/entities/onu-service-config.entity';
 import { NetworkConnectivityModule } from '../../network-connectivity/network-connectivity.module';
 import { NetworkModule } from '../network.module';
 import { VpnTunnelsController } from './vpn-tunnels.controller';
@@ -17,7 +19,7 @@ import { Tr069BridgeService } from './tr069-bridge.service';
 @Module({
   imports: [
     TypeOrmModule.forFeature([VpnTunnelEntity], 'platform'),
-    TenantTypeOrmModule.forFeature([NetworkNodeEntity, OltEntity, NetworkNodeVlanEntity]),
+    TenantTypeOrmModule.forFeature([NetworkNodeEntity, OltEntity, NetworkNodeVlanEntity, Tr069NetworkEntity, OnuServiceConfigEntity]),
     NetworkConnectivityModule,
     NetworkModule,
     JwtModule.register({}),

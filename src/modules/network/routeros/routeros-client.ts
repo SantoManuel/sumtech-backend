@@ -1568,6 +1568,32 @@ export class RouterOsClient {
     }));
   }
 
+  /** Elimina una regla NAT por su .id (ej. desarmar un puente TR-069). */
+  async removeFirewallNatRule(ruleId: string): Promise<void> {
+    try {
+      await this.http.delete(
+        this.buildUrl(`ip/firewall/nat/${encodeURIComponent(ruleId)}`),
+        this.buildRequestConfig(),
+      );
+    } catch (error) {
+      throw new Error(this.describeError(error));
+    }
+  }
+
+  /** Contadores reales (paquetes/bytes) de una regla NAT por su comentario -- diagnóstico de si el puente TR-069 realmente está pasando tráfico. */
+  async getNatRuleStats(comment: string): Promise<{ packets: number; bytes: number } | null> {
+    let response;
+    try {
+      response = await this.http.get(this.buildUrl('ip/firewall/nat'), this.buildRequestConfig());
+    } catch (error) {
+      throw new Error(this.describeError(error));
+    }
+    const results = Array.isArray(response.data) ? response.data : [];
+    const match = results.find((entry: any) => entry?.comment === comment);
+    if (!match) return null;
+    return { packets: Number(match.packets) || 0, bytes: Number(match.bytes) || 0 };
+  }
+
   /**
    * Asegura la regla de NAT masquerade de salida hacia Internet (idempotente
    * por `comment` — a diferencia de `addFirewallNatRule`, que no verifica

@@ -518,6 +518,14 @@ export class RouterOsBinaryClient implements RouterOsClientLike {
     });
   }
 
+  async removeFirewallNatRule(ruleId: string): Promise<void> {
+    return this.withConnection((conn) => conn.write('/ip/firewall/nat/remove', [`=.id=${ruleId}`]));
+  }
+
+  async getNatRuleStats(comment: string): Promise<{ packets: number; bytes: number } | null> {
+    throw this.unsupportedOperation('getNatRuleStats');
+  }
+
   async ensureFirewallBaseline(): Promise<void> {
     throw this.unsupportedOperation('ensureFirewallBaseline');
   }

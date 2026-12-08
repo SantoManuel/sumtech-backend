@@ -11,3 +11,4 @@ export class CreateVpnTunnelDto {
   @IsOptional() @IsBoolean() useHttps?: boolean;
 }
 export class VpnEnabledDto { @IsBoolean() enabled: boolean; }
+export class Tr069BridgeDto { @IsOptional() @IsUUID() nodeVlanId?: string; }

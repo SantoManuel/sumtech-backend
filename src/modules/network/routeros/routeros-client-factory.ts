@@ -48,6 +48,8 @@ export type RouterOsClientLike = Pick<
   | 'ensureNatMasquerade'
   | 'findNatRuleByComment'
   | 'listNatRules'
+  | 'removeFirewallNatRule'
+  | 'getNatRuleStats'
   | 'ensureFirewallBaseline'
   | 'findFilterRuleByComment'
   | 'listFilterRules'

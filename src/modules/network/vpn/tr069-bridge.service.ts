@@ -5,23 +5,42 @@ import { TenantContextService } from '../../../common/tenancy/tenant-context.ser
 import { VpnTunnelEntity } from '../../platform/entities/vpn-tunnel.entity';
 import { NetworkNodeEntity } from '../entities/network-node.entity';
 import { NetworkNodeVlanEntity } from '../entities/network-node-vlan.entity';
+import { Tr069NetworkEntity } from '../../olt/entities/tr069-network.entity';
+import { OnuServiceConfigEntity } from '../../olt/entities/onu-service-config.entity';
 import { RouterOsClientResolverService } from '../services/routeros-client-resolver.service';
 import { networkAddressFromGatewayCidr } from '../services/network-node-infrastructure.service';
 import { DeviceOperationLogger } from '../../network-connectivity/services/device-operation-logger.service';
+import { VpnAgentClient } from './vpn-agent.client';
 import { VpnTunnelsService } from './vpn-tunnels.service';
 
 const TR069_ACS_PORT = '7547';
 
-export interface Tr069BridgeStatus {
-  managementVlanConfigured: boolean;
-  bridgeIp: string | null;
-  networkCidr: string | null;
-  natRules: { dstNat: boolean; masquerade: boolean };
-  allowedIpsIncludesBridge: boolean;
+export interface Tr069BridgeCandidateVlan {
+  nodeVlanId: string;
+  vlanNumericId: number;
+  vlanName: string;
+  vlanType: string;
+  gatewayCidr: string;
 }
 
-function bridgeComments(tunnelId: string) {
-  const suffix = tunnelId.slice(0, 8);
+export interface Tr069BridgeStatus {
+  managementVlanConfigured: boolean;
+  nodeVlanId: string | null;
+  bridgeIp: string | null;
+  networkCidr: string | null;
+  /** false para túneles SSTP: el peer/allowed-ips y las rutas del agente son un concepto exclusivo de WireGuard. */
+  hubVerificationApplies: boolean;
+  natRules: { dstNat: boolean; masquerade: boolean };
+  natTraffic: { dstNatPackets: number | null; masqueradePackets: number | null };
+  allowedIpsIncludesBridge: boolean;
+  peerVerified: boolean | null;
+  routeVerified: boolean | null;
+  tr069Network: { id: string; name: string; acsUrl: string; onuCount: number } | null;
+  availableVlans: Tr069BridgeCandidateVlan[];
+}
+
+function bridgeComments(tunnelId: string, vlanNumericId: number) {
+  const suffix = `${tunnelId.slice(0, 8)}-${vlanNumericId}`;
   return { dstNat: `sumtech-tr069-bridge-${suffix}`, masquerade: `sumtech-tr069-nat-${suffix}` };
 }
 
@@ -35,7 +54,11 @@ function bridgeComments(tunnelId: string) {
  *
  * Deliberadamente NO crea la VLAN/DHCP (eso es del Nodo) ni toca la OLT/ONU
  * (eso es de la OLT) -- solo el tramo "¿cómo llega ese tráfico a GenieACS
- * por este túnel?".
+ * por este túnel?". El operador elige explícitamente qué VLAN del nodo usar
+ * como puente (sea tipo TR-069, MGMT o cualquier otra ya sincronizada) --
+ * Sumtech no asume por tipo, igual que el resto del sistema (ver
+ * importDiscoveredVlan). Si no se indica ninguna, se usa la primera VLAN
+ * tipo TR-069 encontrada, por compatibilidad con llamadas existentes.
  */
 @Injectable()
 export class Tr069BridgeService {
@@ -43,8 +66,11 @@ export class Tr069BridgeService {
     @InjectRepository(VpnTunnelEntity, 'platform') private readonly tunnels: Repository<VpnTunnelEntity>,
     @InjectRepository(NetworkNodeEntity) private readonly nodes: Repository<NetworkNodeEntity>,
     @InjectRepository(NetworkNodeVlanEntity) private readonly nodeVlans: Repository<NetworkNodeVlanEntity>,
+    @InjectRepository(Tr069NetworkEntity) private readonly tr069Networks: Repository<Tr069NetworkEntity>,
+    @InjectRepository(OnuServiceConfigEntity) private readonly onuServiceConfigs: Repository<OnuServiceConfigEntity>,
     private readonly tenant: TenantContextService,
     private readonly clientResolver: RouterOsClientResolverService,
+    private readonly agent: VpnAgentClient,
     private readonly vpnTunnels: VpnTunnelsService,
     private readonly deviceOperationLogger: DeviceOperationLogger,
   ) {}
@@ -62,61 +88,125 @@ export class Tr069BridgeService {
     return node;
   }
 
-  /**
-   * La VLAN de gestión TR-069 ya sincronizada en el router de este nodo (vía
-   * "Materializar VLAN" en la ficha del Nodo) -- null si todavía no existe.
-   */
-  private async managementVlan(nodeId: string): Promise<NetworkNodeVlanEntity | null> {
+  /** VLANs del nodo que ya tienen IP de gateway sincronizada en el router -- las únicas utilizables como puente. */
+  private async candidateVlans(nodeId: string): Promise<NetworkNodeVlanEntity[]> {
     const rows = await this.nodeVlans.find({ where: { nodeId }, relations: ['vlan'] });
-    return rows.find((row) => row.vlan?.type === 'TR069') || null;
+    return rows.filter((row) => Boolean(row.gatewayCidr) && Boolean(row.vlan));
   }
 
-  async status(tunnelId: string): Promise<Tr069BridgeStatus> {
+  private resolveVlan(candidates: NetworkNodeVlanEntity[], nodeVlanId?: string): NetworkNodeVlanEntity | null {
+    if (nodeVlanId) {
+      const match = candidates.find((row) => row.id === nodeVlanId);
+      if (!match) throw new BadRequestException('Esa VLAN no está sincronizada en este nodo, o no tiene IP de gateway configurada.');
+      return match;
+    }
+    return candidates.find((row) => row.vlan.type === 'TR069') || null;
+  }
+
+  private toCandidateView(row: NetworkNodeVlanEntity): Tr069BridgeCandidateVlan {
+    return { nodeVlanId: row.id, vlanNumericId: row.vlan.vlanId, vlanName: row.vlan.name, vlanType: row.vlan.type, gatewayCidr: row.gatewayCidr! };
+  }
+
+  /** `null` = el agente no respondió (no verificable) -- nunca se interpreta como "falso". */
+  private async getPeerStatus(publicKey: string): Promise<{ allowedIps: string } | null> {
+    try {
+      const res = await this.agent.request<{ peers: Array<{ publicKey: string; allowedIps: string }> }>('GET', '/peers/status');
+      return res.peers?.find((p) => p.publicKey === publicKey) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async checkRoutes(cidrs: string[]): Promise<Record<string, boolean> | null> {
+    if (!cidrs.length) return null;
+    try {
+      const res = await this.agent.request<{ routes: Record<string, boolean> }>('GET', `/diagnostics/routes?cidrs=${encodeURIComponent(cidrs.join(','))}`);
+      return res.routes || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async linkedTr069Network(vlanId: string): Promise<Tr069BridgeStatus['tr069Network']> {
+    const network = await this.tr069Networks.findOneBy({ vlanId });
+    if (!network) return null;
+    const onuCount = await this.onuServiceConfigs.count({ where: { tr069NetworkId: network.id } });
+    return { id: network.id, name: network.name, acsUrl: network.acsUrl, onuCount };
+  }
+
+  async status(tunnelId: string, nodeVlanId?: string): Promise<Tr069BridgeStatus> {
     const tunnel = await this.ownedTunnel(tunnelId);
     const node = await this.node(tunnel.nodeId!);
-    const nodeVlan = await this.managementVlan(node.id);
-    if (!nodeVlan?.gatewayCidr) {
-      return { managementVlanConfigured: false, bridgeIp: null, networkCidr: null, natRules: { dstNat: false, masquerade: false }, allowedIpsIncludesBridge: false };
+    const candidates = await this.candidateVlans(node.id);
+    const availableVlans = candidates.map((row) => this.toCandidateView(row));
+    const nodeVlan = this.resolveVlan(candidates, nodeVlanId);
+    if (!nodeVlan) {
+      return {
+        managementVlanConfigured: false, nodeVlanId: null, bridgeIp: null, networkCidr: null, hubVerificationApplies: tunnel.type === 'WIREGUARD',
+        natRules: { dstNat: false, masquerade: false }, natTraffic: { dstNatPackets: null, masqueradePackets: null },
+        allowedIpsIncludesBridge: false, peerVerified: null, routeVerified: null, tr069Network: null, availableVlans,
+      };
     }
 
-    const [bridgeIp] = nodeVlan.gatewayCidr.split('/');
-    const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr);
-    const comments = bridgeComments(tunnel.id);
+    const [bridgeIp] = nodeVlan.gatewayCidr!.split('/');
+    const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr!);
+    const comments = bridgeComments(tunnel.id, nodeVlan.vlan.vlanId);
     const client = await this.clientResolver.resolveClient(node);
-    const [dstNat, masquerade] = await Promise.all([
+    // El peer/allowed-ips y las rutas del agente son un concepto exclusivo de
+    // WireGuard -- un túnel SSTP no tiene clave pública ni allowed-ips, y el
+    // agente nunca gestiona rutas para SSTP (ver upsertTunnel/reconcileAll:
+    // esa parte solo corre en la rama WireGuard). Pedirlo igual no rompería
+    // nada (devolvería null), pero sería una llamada sin sentido -- mejor no
+    // confundir "no verificable por tipo de túnel" con "agente no responde".
+    const hubVerificationApplies = tunnel.type === 'WIREGUARD';
+    const [dstNat, masquerade, dstNatStats, masqueradeStats, peerStatus, routeCheck, tr069Network] = await Promise.all([
       client.findNatRuleByComment(comments.dstNat),
       client.findNatRuleByComment(comments.masquerade),
+      client.getNatRuleStats(comments.dstNat),
+      client.getNatRuleStats(comments.masquerade),
+      hubVerificationApplies ? this.getPeerStatus(tunnel.publicKey!) : Promise.resolve(null),
+      hubVerificationApplies ? this.checkRoutes([networkCidr]) : Promise.resolve(null),
+      this.linkedTr069Network(nodeVlan.vlanId),
     ]);
     const allowedIps = (tunnel.allowedIps || '').split(',').map((s) => s.trim());
 
     return {
       managementVlanConfigured: true,
+      nodeVlanId: nodeVlan.id,
       bridgeIp,
       networkCidr,
+      hubVerificationApplies,
       natRules: { dstNat: Boolean(dstNat), masquerade: Boolean(masquerade) },
+      natTraffic: { dstNatPackets: dstNatStats?.packets ?? null, masqueradePackets: masqueradeStats?.packets ?? null },
       allowedIpsIncludesBridge: allowedIps.includes(networkCidr),
+      peerVerified: peerStatus ? peerStatus.allowedIps.split(',').map((s) => s.trim()).includes(networkCidr) : null,
+      routeVerified: routeCheck ? Boolean(routeCheck[networkCidr]) : null,
+      tr069Network,
+      availableVlans,
     };
   }
 
   /**
    * Idempotente -- puede llamarse varias veces sin duplicar reglas (mismo
    * patrón que el resto de NetworkNodeInfrastructureService: busca por
-   * comentario antes de crear).
+   * comentario antes de crear). Las reglas quedan identificadas por túnel
+   * Y por VLAN, para poder tener puentes independientes hacia distintas
+   * VLANs del mismo nodo sin pisarse entre sí.
    */
-  async ensure(tunnelId: string, actorUserId?: string): Promise<Tr069BridgeStatus> {
+  async ensure(tunnelId: string, actorUserId?: string, nodeVlanId?: string): Promise<Tr069BridgeStatus> {
     const tunnel = await this.ownedTunnel(tunnelId);
     const node = await this.node(tunnel.nodeId!);
-    const nodeVlan = await this.managementVlan(node.id);
-    if (!nodeVlan?.gatewayCidr) {
+    const nodeVlan = this.resolveVlan(await this.candidateVlans(node.id), nodeVlanId);
+    if (!nodeVlan) {
       throw new BadRequestException(
-        `El nodo "${node.name}" no tiene una VLAN de gestión TR-069 configurada todavía. ` +
-          'Créala primero en su ficha ("Materializar VLAN en RouterOS", tipo "TR-069 (gestión)").',
+        `El nodo "${node.name}" no tiene ninguna VLAN de gestión sincronizada todavía. ` +
+          'Créala primero en su ficha ("Materializar VLAN en RouterOS") y elige cuál usar como puente.',
       );
     }
 
-    const [bridgeIp] = nodeVlan.gatewayCidr.split('/');
-    const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr);
-    const comments = bridgeComments(tunnel.id);
+    const [bridgeIp] = nodeVlan.gatewayCidr!.split('/');
+    const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr!);
+    const comments = bridgeComments(tunnel.id, nodeVlan.vlan.vlanId);
     const client = await this.clientResolver.resolveClient(node);
 
     try {
@@ -152,9 +242,9 @@ export class Tr069BridgeService {
         nodeId: node.id,
         eventType: 'COMMAND',
         status: 'SUCCESS',
-        message: `Puente TR-069 asegurado en "${node.name}" (${bridgeIp} -> ${tunnel.localIp}:${TR069_ACS_PORT} vía ${tunnel.interfaceName}).`,
+        message: `Puente TR-069 asegurado en "${node.name}" (VLAN ${nodeVlan.vlan.vlanId}: ${bridgeIp} -> ${tunnel.localIp}:${TR069_ACS_PORT} vía ${tunnel.interfaceName}).`,
         actorUserId,
-        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, bridgeIp, networkCidr, operation: 'tr069BridgeEnsure' },
+        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, bridgeIp, networkCidr, operation: 'tr069BridgeEnsure' },
       });
     } catch (err: any) {
       await this.deviceOperationLogger.logEvent({
@@ -163,11 +253,50 @@ export class Tr069BridgeService {
         status: 'FAILURE',
         message: `Error asegurando el puente TR-069 en "${node.name}": ${err.message}`,
         actorUserId,
-        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, operation: 'tr069BridgeEnsure' },
+        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, operation: 'tr069BridgeEnsure' },
       });
       throw err;
     }
 
-    return this.status(tunnelId);
+    return this.status(tunnelId, nodeVlan.id);
+  }
+
+  /** Desarma el puente hacia una VLAN puntual: quita las reglas NAT y angosta `allowedIps`, conservando cualquier otra entrada que ya tuviera. */
+  async remove(tunnelId: string, actorUserId?: string, nodeVlanId?: string): Promise<{ success: true }> {
+    const tunnel = await this.ownedTunnel(tunnelId);
+    const node = await this.node(tunnel.nodeId!);
+    const nodeVlan = this.resolveVlan(await this.candidateVlans(node.id), nodeVlanId);
+    if (!nodeVlan) throw new BadRequestException('No hay un puente TR-069 configurado para esa VLAN en este túnel.');
+
+    const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr!);
+    const comments = bridgeComments(tunnel.id, nodeVlan.vlan.vlanId);
+    const client = await this.clientResolver.resolveClient(node);
+
+    try {
+      for (const comment of [comments.dstNat, comments.masquerade]) {
+        const existing = await client.findNatRuleByComment(comment);
+        if (existing) await client.removeFirewallNatRule(existing.id);
+      }
+
+      const remainingAllowedIps = (tunnel.allowedIps || '').split(',').map((s) => s.trim()).filter((cidr) => cidr && cidr !== networkCidr);
+      if (!remainingAllowedIps.includes(`${tunnel.assignedIp}/32`)) remainingAllowedIps.unshift(`${tunnel.assignedIp}/32`);
+      await this.tunnels.update({ id: tunnel.id, tenantId: this.tenant.getTenantId() }, { allowedIps: remainingAllowedIps.join(',') });
+      await this.vpnTunnels.apply(tunnel.id, actorUserId);
+
+      await this.deviceOperationLogger.logEvent({
+        nodeId: node.id, eventType: 'COMMAND', status: 'SUCCESS',
+        message: `Puente TR-069 removido en "${node.name}" (VLAN ${nodeVlan.vlan.vlanId}).`,
+        actorUserId, rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, operation: 'tr069BridgeRemove' },
+      });
+    } catch (err: any) {
+      await this.deviceOperationLogger.logEvent({
+        nodeId: node.id, eventType: 'COMMAND', status: 'FAILURE',
+        message: `Error removiendo el puente TR-069 en "${node.name}": ${err.message}`,
+        actorUserId, rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, operation: 'tr069BridgeRemove' },
+      });
+      throw err;
+    }
+
+    return { success: true };
   }
 }

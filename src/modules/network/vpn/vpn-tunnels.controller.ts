@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../../common/guards/auth.guard';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { SaasFeatureGuard } from '../../../common/guards/saas-feature.guard';
@@ -8,7 +8,7 @@ import { Role } from '../../../common/enums/role.enum';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { VpnTunnelsService } from './vpn-tunnels.service';
 import { Tr069BridgeService } from './tr069-bridge.service';
-import { CreateVpnTunnelDto, VpnEnabledDto } from './vpn-tunnel.dto';
+import { CreateVpnTunnelDto, VpnEnabledDto, Tr069BridgeDto } from './vpn-tunnel.dto';
 
 @Controller('network/vpn-tunnels')
 @UseGuards(AuthGuard, RolesGuard, SaasFeatureGuard)
@@ -28,6 +28,7 @@ export class VpnTunnelsController {
   @Post(':id/rotate') rotate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.service.rotate(id, actorId); }
   @Post(':id/apply-router') @Roles(Role.ADMIN) applyRouter(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.service.applyToRouter(id, actorId); }
   @Put(':id/enabled') enabled(@Param('id', ParseUUIDPipe) id: string, @Body() dto: VpnEnabledDto, @CurrentUser('sub') actorId?: string) { return this.service.setEnabled(id, dto.enabled, actorId); }
-  @Get(':id/tr069-bridge') tr069BridgeStatus(@Param('id', ParseUUIDPipe) id: string) { return this.tr069Bridge.status(id); }
-  @Post(':id/tr069-bridge') tr069BridgeEnsure(@Param('id', ParseUUIDPipe) id: string, @CurrentUser('sub') actorId?: string) { return this.tr069Bridge.ensure(id, actorId); }
+  @Get(':id/tr069-bridge') tr069BridgeStatus(@Param('id', ParseUUIDPipe) id: string, @Query('nodeVlanId') nodeVlanId?: string) { return this.tr069Bridge.status(id, nodeVlanId); }
+  @Post(':id/tr069-bridge') tr069BridgeEnsure(@Param('id', ParseUUIDPipe) id: string, @Body() dto: Tr069BridgeDto, @CurrentUser('sub') actorId?: string) { return this.tr069Bridge.ensure(id, actorId, dto.nodeVlanId); }
+  @Delete(':id/tr069-bridge') tr069BridgeRemove(@Param('id', ParseUUIDPipe) id: string, @Query('nodeVlanId') nodeVlanId?: string, @CurrentUser('sub') actorId?: string) { return this.tr069Bridge.remove(id, actorId, nodeVlanId); }
 }
