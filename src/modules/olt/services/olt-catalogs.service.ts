@@ -13,7 +13,7 @@ import { OltDriverRegistry } from '../drivers/olt-driver.registry';
 import { OltConnectionResolverService } from './olt-connection-resolver.service';
 import { DiscoveredOnuType, UnknownOltVendorError } from '../ports/olt-driver.port';
 import { withOltTelnetLock } from '../utils/olt-telnet-mutex';
-import { encryptCredential } from '../../network-connectivity/utils/crypto.util';
+import { encryptCredential, decryptCredential } from '../../network-connectivity/utils/crypto.util';
 
 import { PlanEntity } from '../../plans/entities/plan.entity';
 import { CreateOltSpeedProfileDto, UpdateOltSpeedProfileDto } from '../dto/speed-profile.dto';
@@ -957,8 +957,25 @@ export class OltCatalogsService {
   // ══════════════════════════════════════════════════
   // 5. Redes TR-069 (RF-OLT-013)
   // ══════════════════════════════════════════════════
+
+  /**
+   * Nunca devolver el blob cifrado al navegador -- solo si hay una
+   * contraseña configurada (`hasAcsPassword`/`hasConnReqPassword`), mismo
+   * criterio que `hasPppoePassword` en NetworkAccessController. El texto
+   * plano real solo se obtiene bajo demanda vía `revealTr069Credentials`.
+   */
+  private sanitizeTr069Network(net: Tr069NetworkEntity) {
+    const { acsPasswordEnc, connReqPasswordEnc, ...rest } = net;
+    return {
+      ...rest,
+      hasAcsPassword: Boolean(acsPasswordEnc),
+      hasConnReqPassword: Boolean(connReqPasswordEnc),
+    };
+  }
+
   async findAllTr069Networks() {
-    return this.tr069Repository.find({ relations: ['vlan'], order: { name: 'ASC' } });
+    const all = await this.tr069Repository.find({ relations: ['vlan'], order: { name: 'ASC' } });
+    return all.map((net) => this.sanitizeTr069Network(net));
   }
 
   /**
@@ -980,6 +997,20 @@ export class OltCatalogsService {
     const net = await this.tr069Repository.findOne({ where: { id }, relations: ['vlan'] });
     if (!net) throw new NotFoundException(`Red TR-069 no encontrada: ${id}`);
     return net;
+  }
+
+  /**
+   * Revela en texto plano las credenciales ACS guardadas -- mismo criterio
+   * que `revealPppoePassword` (NetworkProvisioningService): la lista nunca
+   * trae el secreto, solo `hasAcsPassword`; esto se usa bajo demanda cuando
+   * el operador necesita ver/editar la contraseña real.
+   */
+  async revealTr069Credentials(id: string) {
+    const net = await this.findTr069NetworkById(id);
+    return {
+      acsUsername: net.acsUsername || undefined,
+      acsPassword: net.acsPasswordEnc ? decryptCredential(net.acsPasswordEnc) : undefined,
+    };
   }
 
   async createTr069Network(dto: CreateTr069NetworkDto) {

@@ -15,6 +15,7 @@ import { OltConnectionResolverService } from './olt-connection-resolver.service'
 import { UnknownOltVendorError } from '../ports/olt-driver.port';
 
 import { PlanEntity } from '../../plans/entities/plan.entity';
+import { encryptCredential } from '../../network-connectivity/utils/crypto.util';
 
 describe('OltCatalogsService', () => {
   let service: OltCatalogsService;
@@ -223,7 +224,45 @@ describe('OltCatalogsService', () => {
 
       const result = await service.getTr069NetworksForOlt('olt-1');
 
-      expect(result).toEqual([{ id: 'net-tabara', name: 'RedTR-069', vlanId: 'vlan-4069' }]);
+      expect(result).toEqual([
+        { id: 'net-tabara', name: 'RedTR-069', vlanId: 'vlan-4069', hasAcsPassword: false, hasConnReqPassword: false },
+      ]);
+    });
+  });
+
+  describe('findAllTr069Networks / revealTr069Credentials -- nunca exponer el blob cifrado al navegador', () => {
+    it('findAllTr069Networks nunca incluye acsPasswordEnc/connReqPasswordEnc y sí incluye hasAcsPassword/hasConnReqPassword', async () => {
+      tr069Repo.find.mockResolvedValue([
+        { id: 'net-1', name: 'Red Azua', acsUsername: 'soltcpe', acsPasswordEnc: 'enc:abc', connReqPasswordEnc: undefined },
+      ]);
+
+      const result = await service.findAllTr069Networks();
+
+      expect(result).toEqual([
+        { id: 'net-1', name: 'Red Azua', acsUsername: 'soltcpe', hasAcsPassword: true, hasConnReqPassword: false },
+      ]);
+      expect(result[0]).not.toHaveProperty('acsPasswordEnc');
+      expect(result[0]).not.toHaveProperty('connReqPasswordEnc');
+    });
+
+    it('revealTr069Credentials descifra la contraseña guardada bajo demanda', async () => {
+      tr069Repo.findOne.mockResolvedValue({
+        id: 'net-1',
+        acsUsername: 'soltcpe',
+        acsPasswordEnc: encryptCredential('FiEpcY4srQj6'),
+      });
+
+      const result = await service.revealTr069Credentials('net-1');
+
+      expect(result).toEqual({ acsUsername: 'soltcpe', acsPassword: 'FiEpcY4srQj6' });
+    });
+
+    it('revealTr069Credentials no inventa una contraseña si no hay ninguna guardada', async () => {
+      tr069Repo.findOne.mockResolvedValue({ id: 'net-1', acsUsername: 'soltcpe', acsPasswordEnc: null });
+
+      const result = await service.revealTr069Credentials('net-1');
+
+      expect(result).toEqual({ acsUsername: 'soltcpe', acsPassword: undefined });
     });
   });
 

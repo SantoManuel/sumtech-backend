@@ -409,6 +409,18 @@ export class OltController {
     return this.catalogsService.getTr069NetworksForOlt(id);
   }
 
+  /**
+   * Credenciales ACS reales en texto plano, bajo demanda -- el listado
+   * (`GET tr069-networks`) nunca las trae, solo `hasAcsPassword`. Mismos
+   * roles que ya pueden leer el listado (necesitan ver la credencial real
+   * al aprovisionar/depurar un ONU en campo).
+   */
+  @Get('tr069-networks/:id/reveal-credentials')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO, Role.AGENTE_CRM)
+  async revealTr069Credentials(@Param('id') id: string) {
+    return this.catalogsService.revealTr069Credentials(id);
+  }
+
   @Post('tr069-networks')
   @Roles(Role.ADMIN, Role.GERENTE)
   async createTr069Network(@Body() dto: CreateTr069NetworkDto) {
