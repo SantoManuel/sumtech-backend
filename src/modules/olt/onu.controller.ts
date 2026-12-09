@@ -352,6 +352,19 @@ export class OnuController {
     return this.onuService.getWanOperation(id, operationId);
   }
 
+  /**
+   * Estado real de la sesión PPPoE en el MikroTik (¿obtuvo IP de Internet?) --
+   * la OLT por sí sola no puede contestar esto. Ver Plan de implementación
+   * 2026-12-08 (vista de la ONU sin confirmación de Internet).
+   */
+  @Get(':id/internet-status')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO, Role.AGENTE_CRM)
+  @RequireOltAction('VIEW')
+  @OltIdFrom('ONU_ID_PARAM')
+  async getInternetStatus(@Param('id') id: string) {
+    return this.onuService.getInternetStatus(id);
+  }
+
   @Post(':id/wan-omci-profile')
   @Roles(Role.ADMIN, Role.GERENTE)
   @RequireOltAction('CONFIGURE')

@@ -118,6 +118,7 @@ describe('PppManagementService', () => {
           uptime: '15m',
           callerId: 'AA:BB:CC:DD:EE:FF',
         }),
+        findPppSecretByName: jest.fn().mockResolvedValue(null),
       });
 
       const session = await service.getAccessSession('access-1');
@@ -134,6 +135,7 @@ describe('PppManagementService', () => {
       accessRepo.findOne.mockResolvedValue({ ...mockAccess, node: mockNode });
       clientFactory.mockReturnValue({
         findActiveSessionByName: jest.fn().mockResolvedValue(null),
+        findPppSecretByName: jest.fn().mockResolvedValue(null),
       });
 
       const session = await service.getAccessSession('access-1');

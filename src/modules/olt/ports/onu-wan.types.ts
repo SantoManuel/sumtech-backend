@@ -65,3 +65,23 @@ export interface OnuWanApplyResult {
   configuration?: OnuWanConfiguration;
   warning?: string;
 }
+
+/**
+ * Estado real de la sesión PPPoE de la ONU en el MikroTik -- la única fuente
+ * de verdad de si el cliente obtuvo IP de Internet, ya que la OLT (OMCI/TR-069)
+ * no tiene visibilidad de la autenticación PPP. Ver GET /olt/onus/:id/internet-status.
+ */
+export interface OnuInternetStatus {
+  isConnected: boolean;
+  username?: string;
+  ipAddress?: string;
+  callerId?: string;
+  uptime?: string;
+  service?: string;
+  nodeName?: string;
+  /** true/false si encontramos el secret en el router; undefined si no se pudo determinar. */
+  secretFound?: boolean;
+  secretDisabled?: boolean;
+  /** Por qué no hay nada que consultar (sin username conocido o sin nodo MikroTik asociado a la OLT). */
+  reason?: string;
+}

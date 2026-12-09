@@ -43,6 +43,14 @@ export class OnuServiceConfigEntity {
   @Column({ name: 'wan_apply_status', type: 'varchar', length: 30, default: 'NOT_CONFIGURED' })
   wanApplyStatus: WanApplyStatus;
 
+  // Usuario PPPoE realmente aplicado (OMCI o TR-069), guardado sin importar
+  // si viene de un contrato o fue introducido manualmente -- a diferencia del
+  // access del contrato, esto sobrevive a una ONU sin contrato vinculado y a
+  // que TR-069 no permite leer de vuelta las credenciales ya enviadas al CPE.
+  // Null cuando el modo WAN vigente no es PPPOE. Ver OnuInternetStatusService.
+  @Column({ name: 'wan_pppoe_username', type: 'varchar', length: 100, nullable: true })
+  wanPppoeUsername: string | null;
+
   @Column({ name: 'wan_last_error', type: 'text', nullable: true })
   wanLastError: string | null;
 

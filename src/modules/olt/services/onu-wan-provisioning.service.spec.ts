@@ -54,7 +54,7 @@ describe('OnuWanProvisioningService', () => {
     const result = await service.configure(onu, { provisioningMethod: 'TR069' }, 'actor-1');
     expect(cpe.configureCpe).toHaveBeenCalledWith(expect.objectContaining({ pppoeUsername: 'cliente@example', pppoePassword: 'Private123!', serviceVlan: 400 }));
     expect(result).toMatchObject({ id: 'op-1', method: 'TR069', version: 1, status: 'APPLIED', actor: 'actor-1' });
-    expect(config).toMatchObject({ wanAppliedMethod: 'TR069', wanAppliedVersion: 1 });
+    expect(config).toMatchObject({ wanAppliedMethod: 'TR069', wanAppliedVersion: 1, wanPppoeUsername: 'cliente@example' });
     expect(JSON.stringify(result)).not.toContain('Private123!');
     expect(driver.configureOnuWan).not.toHaveBeenCalled();
   });

@@ -44,6 +44,7 @@ import { OltConnectionResolverService } from './services/olt-connection-resolver
 import { OltNatManagerService } from './services/olt-nat-manager.service';
 import { OnuWanOperationEntity } from './entities/onu-wan-operation.entity';
 import { OnuWanProvisioningService } from './services/onu-wan-provisioning.service';
+import { OnuInternetStatusService } from './services/onu-internet-status.service';
 import { OnuManagementService } from './services/onu-management.service';
 import { OnuAcsBatchEntity } from './entities/onu-acs-batch.entity';
 import { OnuAcsBatchService, ONU_ACS_BATCH_QUEUE } from './services/onu-acs-batch.service';
@@ -114,6 +115,7 @@ import { MiddlewareConsumer, NestModule } from '@nestjs/common';
     OnuAcsBatchProcessor,
     OnuAcsBatchRecoveryService,
     OnuWanProvisioningService,
+    OnuInternetStatusService,
     OnuCpeSyncReconciliationService,
     OltPartialOperationService,
     OltMonitoringService,

@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException, BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { OnuWanProvisioningService } from './onu-wan-provisioning.service';
+import { OnuInternetStatusService } from './onu-internet-status.service';
 import { OnuManagementService } from './onu-management.service';
 import { OltPartialOperationService } from './olt-partial-operation.service';
 import { OnuEntity } from '../entities/onu.entity';
@@ -247,6 +248,7 @@ describe('OnuManagementService', () => {
       providers: [
         OnuManagementService,
         { provide: OnuWanProvisioningService, useValue: wanProvisioning },
+        { provide: OnuInternetStatusService, useValue: { getStatus: jest.fn().mockResolvedValue({ isConnected: false }) } },
         { provide: getRepositoryToken(OnuEntity), useValue: onuRepo },
         { provide: getRepositoryToken(OnuServiceConfigEntity), useValue: configRepo },
         { provide: getRepositoryToken(OnuOpticalHistoryEntity), useValue: opticalHistoryRepo },

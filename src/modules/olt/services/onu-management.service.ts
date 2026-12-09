@@ -50,6 +50,7 @@ import {
 import { withOltTelnetLock } from '../utils/olt-telnet-mutex';
 import { OltPartialOperationService } from './olt-partial-operation.service';
 import { OnuWanProvisioningService } from './onu-wan-provisioning.service';
+import { OnuInternetStatusService } from './onu-internet-status.service';
 import { ConfigureOnuWanDto } from '../dto/configure-onu-wan.dto';
 import { OnuOmciWanProfileDto } from '../dto/onu-omci-wan-profile.dto';
 
@@ -113,6 +114,7 @@ export class OnuManagementService {
     private readonly tenantContext: TenantContextService,
     private readonly partialOperations: OltPartialOperationService,
     private readonly wanProvisioning: OnuWanProvisioningService,
+    private readonly internetStatus: OnuInternetStatusService,
     @Optional() private readonly identity?: OnuGenieacsIdentityService,
   ) {}
 
@@ -2401,6 +2403,12 @@ export class OnuManagementService {
   async getWanOperation(id: string, operationId: string) {
     await this.findById(id);
     return this.wanProvisioning.getOperation(id, operationId);
+  }
+
+  /** ¿Esta ONU obtuvo IP de Internet? La única fuente real es el MikroTik (ver OnuInternetStatusService). */
+  async getInternetStatus(id: string) {
+    const onu = await this.findById(id);
+    return this.internetStatus.getStatus(onu);
   }
 
   async saveOmciWanProfile(id: string, dto: OnuOmciWanProfileDto, actorUserId?: string) {

@@ -319,6 +319,9 @@ export class OnuWanProvisioningService {
         wanDns1: dto.wanDns1 ?? null, wanDns2: dto.wanDns2 ?? null,
         wanStaticIpv6: dto.wanStaticIpv6 ?? null, wanStaticIpv6PrefixLen: dto.wanStaticIpv6PrefixLen ?? null,
         wanStaticIpv6Gw: dto.wanStaticIpv6Gw ?? null, wanStaticIpv6Dns1: dto.wanStaticIpv6Dns1 ?? null, wanStaticIpv6Dns2: dto.wanStaticIpv6Dns2 ?? null,
+        // Recordado para que /internet-status pueda encontrar la sesion en el
+        // MikroTik aun sin contrato vinculado (TR-069 no permite releerlo del CPE).
+        wanPppoeUsername: mode === 'PPPOE' ? (username || null) : null,
       };
       if (mode === 'STATIC' && (!desired.wanStaticIp || !desired.wanStaticMask || !desired.wanStaticGw)) throw new BadRequestException('Faltan IP, máscara y gateway estáticos.');
       if (mode === 'STATIC' && [desired.wanStaticIp, desired.wanStaticMask, desired.wanStaticGw].some(v => isIP(v || '') !== 4)) throw new BadRequestException('Dirección IPv4 estática inválida.');

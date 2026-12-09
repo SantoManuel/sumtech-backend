@@ -50,6 +50,9 @@ export interface PppSessionDetails {
   encoding?: string;
   sessionId?: string;
   nodeName?: string;
+  /** true/false si encontramos el secret PPP en el router; undefined si no se pudo determinar. */
+  secretFound?: boolean;
+  secretDisabled?: boolean;
 }
 
 /** "a.b.c.d" -> entero sin signo de 32 bits, o null si no es una IPv4 válida. */
@@ -149,12 +152,17 @@ export class PppManagementService {
 
     const client = await this.clientResolver.resolveClient(access.node);
     try {
-      const active = await client.findActiveSessionByName(access.username);
+      const [active, secret] = await Promise.all([
+        client.findActiveSessionByName(access.username),
+        client.findPppSecretByName(access.username).catch(() => null),
+      ]);
+      const secretFields = { secretFound: secret ? true : false, secretDisabled: secret?.disabled };
       if (!active) {
         return {
           isConnected: false,
           username: access.username,
           nodeName: access.node.name,
+          ...secretFields,
         };
       }
 
@@ -176,6 +184,7 @@ export class PppManagementService {
         encoding: active.encoding,
         sessionId: active.sessionId,
         nodeName: access.node.name,
+        ...secretFields,
       };
     } catch (err: any) {
       this.logger.warn(`Error consultando sesión activa de "${access.username}": ${err.message}`);
