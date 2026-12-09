@@ -568,7 +568,12 @@ describe('ZteC320Driver', () => {
     expect(commands.some((c) => c.startsWith('description '))).toBe(false);
   });
 
-  it('genera "traffic-profile <nombre> vport 1 direction egress" (bajada) solo si config.trafficProfile está presente', () => {
+  it('NO manda "traffic-profile <nombre> vport 1 direction egress" (deshabilitado temporalmente para prueba, 2026-12-09, ver comentario en zte-c320-provisioning-scripts.ts) incluso con config.trafficProfile presente', () => {
+    // Antes de deshabilitarlo, este test exigía que el comando SÍ apareciera.
+    // Se invierte mientras dure el experimento: `show running-config` real de
+    // OLT_Tabara_Abajo (cientos de ONUs ya autorizadas) nunca tiene este
+    // comando aplicado -- el límite real de bajada lo cubre
+    // "gemport 1 traffic-limit downstream <perfil>", que sí se manda siempre.
     const withTraffic = driver.generateAuthorizationScript({
       ponInterface: 'gpon-olt_1/1/1',
       onuId: 5,
@@ -579,13 +584,7 @@ describe('ZteC320Driver', () => {
       managementMethod: 'OMCI',
       operationMode: 'ROUTER',
     });
-    expect(withTraffic).toContain('traffic-profile TRAFFIC-50M vport 1 direction egress');
-    // CONFIRMADO EN VIVO (2026-10-29): "traffic-profile ..." debe mandarse
-    // DESPUÉS de crear "service-port 1 vport 1 ...", no antes -- el vport
-    // que referencia solo queda enlazado una vez que el service-port lo crea.
-    expect(withTraffic.indexOf('traffic-profile TRAFFIC-50M vport 1 direction egress')).toBeGreaterThan(
-      withTraffic.indexOf('service-port 1 vport 1 user-vlan 200 vlan 200'),
-    );
+    expect(withTraffic.some((c) => c.startsWith('traffic-profile'))).toBe(false);
 
     const withoutTraffic = driver.generateAuthorizationScript({
       ponInterface: 'gpon-olt_1/1/1',

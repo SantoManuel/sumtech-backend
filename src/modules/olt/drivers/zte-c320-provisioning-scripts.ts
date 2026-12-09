@@ -215,9 +215,26 @@ export function generateAuthorizationScript(config: AuthorizeOnuParams): string[
   }
 
 
-  if (config.trafficProfile) {
-    commands.push(`traffic-profile ${config.trafficProfile} vport 1 direction egress`);
-  }
+  // DESHABILITADO TEMPORALMENTE PARA PRUEBA (2026-12-09, no borrar -- es a propósito):
+  // hipótesis en investigación: este comando nunca tiene efecto real en esta OLT/
+  // firmware. Evidencia: en el running-config completo de OLT_Tabara_Abajo (cientos
+  // de ONUs ya autorizadas y funcionando desde hace meses) NINGUNA interfaz tiene
+  // "traffic-profile ... vport ... direction egress" aplicado -- todas terminan su
+  // bloque justo después de "service-port ... vport ...". El límite real de bajada
+  // que SÍ está presente en el 100% de ellas es "gemport 1 traffic-limit downstream
+  // <perfil>" (ver más arriba, línea ~195), que ya se aplica antes de llegar aquí.
+  // Esta misma ONU de prueba (gpon-onu_1/2/15:1, serial CMDCDD4D131E) confirmó el
+  // rechazo "%Code 78701: MsTrafficPrf - The profile does not exist" incluso
+  // ejecutado a mano con tiempo de sobra y el vport ya confirmado existente --
+  // descartando que sea un problema de timing (ver Informe_Diagnostico_
+  // Perfiles_Velocidad_Autorizacion_ONU_Seguimiento.md). Se comenta para repetir la
+  // prueba de autorización SIN este comando y confirmar que el canal de internet
+  // igual queda con el límite de bajada correcto -- si se confirma, el bloque de
+  // abajo se elimina en un cambio aparte; si no, se revierte este comentario.
+  //
+  // if (config.trafficProfile) {
+  //   commands.push(`traffic-profile ${config.trafficProfile} vport 1 direction egress`);
+  // }
 
   commands.push(
     'exit',
