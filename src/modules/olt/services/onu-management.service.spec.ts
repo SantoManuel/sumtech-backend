@@ -536,6 +536,31 @@ describe('OnuManagementService', () => {
       expect(onuRepo.remove).toHaveBeenCalledWith([staleRow]);
     });
 
+    it('libera el reclamo de identidad GenieACS de cada fila "UNCONFIGURED" obsoleta que borra -- bug real confirmado (2026-12-10, ONU CMDCDD4D131E): este era el único camino que hacía desaparecer una fila de net.onus sin pasar por deleteOnu()/releaseDeletedOnu(), dejando el reclamo apuntando para siempre a un onu_id ya inexistente', async () => {
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([]);
+      const staleRow = { id: 'onu-stale-1', oltId: 'olt-uuid-1', status: 'UNCONFIGURED', serialNumber: 'CMDCDD4D131E' };
+      onuRepo.find.mockResolvedValue([staleRow]);
+      const identity = { releaseDeletedOnu: jest.fn().mockResolvedValue(undefined) };
+      (service as any).identity = identity;
+
+      await service.scanUnconfiguredOnus('olt-uuid-1', 'admin-id');
+
+      expect(identity.releaseDeletedOnu).toHaveBeenCalledWith('onu-stale-1');
+    });
+
+    it('no revienta el escaneo si falla la liberación de un reclamo de identidad individual -- mejor esfuerzo, igual que el resto de esta limpieza', async () => {
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([]);
+      onuRepo.find.mockResolvedValue([
+        { id: 'onu-stale-1', oltId: 'olt-uuid-1', status: 'UNCONFIGURED', serialNumber: 'CMDCDD4D131E' },
+        { id: 'onu-stale-2', oltId: 'olt-uuid-1', status: 'UNCONFIGURED', serialNumber: 'ZTEGC0123456' },
+      ]);
+      const identity = { releaseDeletedOnu: jest.fn().mockRejectedValueOnce(new Error('db down')).mockResolvedValueOnce(undefined) };
+      (service as any).identity = identity;
+
+      await expect(service.scanUnconfiguredOnus('olt-uuid-1', 'admin-id')).resolves.toEqual([]);
+      expect(identity.releaseDeletedOnu).toHaveBeenCalledTimes(2);
+    });
+
     it('NO limpia una fila "UNCONFIGURED" que la OLT SIGUE reportando en este mismo escaneo', async () => {
       zteDriver.getUnconfiguredOnus.mockResolvedValue([
         { onuIndex: 'gpon-onu_1/1/1:1', serialNumber: 'ZTEGC0123456', vendor: 'ZTE', ponInterface: 'gpon-olt_1/1/1' },

@@ -578,6 +578,23 @@ export class OnuManagementService {
           `[diag] scanUnconfiguredOnus: no se pudieron limpiar ${staleUnconfigured.length} fila(s) "UNCONFIGURED" obsoleta(s) de la OLT "${olt.name}": ${err.message}`,
         );
       }
+      // Libera el reclamo de identidad GenieACS de cada fila borrada -- bug
+      // real confirmado (2026-12-10, ONU CMDCDD4D131E): este era el único
+      // camino que hacía desaparecer una fila de net.onus sin pasar por
+      // deleteOnu()/releaseDeletedOnu(), dejando platform.genieacs_identity_claims
+      // apuntando para siempre a un onu_id que ya no existe -- si ese mismo
+      // dispositivo se autoriza de nuevo bajo un onu_id nuevo, resolveOnu()
+      // lo rechaza con "El dispositivo o su MAC ya estan vinculados a otra
+      // ONU." sin que haya forma de que se resuelva solo.
+      for (const stale of staleUnconfigured) {
+        try {
+          await this.identity?.releaseDeletedOnu(stale.id);
+        } catch (err: any) {
+          this.logger.warn(
+            `[diag] scanUnconfiguredOnus: no se pudo liberar la identidad GenieACS de la ONU obsoleta ${stale.id} (serial ${stale.serialNumber}): ${err.message}`,
+          );
+        }
+      }
     }
 
     await this.deviceOperationLogger.logEvent({
