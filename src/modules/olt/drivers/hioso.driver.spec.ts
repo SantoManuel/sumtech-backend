@@ -697,6 +697,159 @@ describe('HiosoDriver', () => {
     expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('add onu'));
   });
 
+  it('authorizeOnu() usa "whitelist add <mac>" (nunca "add onu") en un puerto con "auth mode mac" -- confirmado en producción (2026-12-14) que "add onu" rompe el enlace ahí', async () => {
+    const runningConfigOut = fixture('show_running-config_auth_mode_mac.txt');
+    const upAfterWhitelist =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:1  04:b0:e7:aa:bb:cc Up      6301   1  3  1    MpcpSla        30     0H0M0S           V3R017C10S125    --';
+
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(upAfterWhitelist);
+      if (cmd === 'show running-config') return Promise.resolve(runningConfigOut);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 1,
+        modelTypeName: 'onu-01g',
+        serialNumber: '04:b0:e7:aa:bb:cc',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(executeCommand).toHaveBeenCalledWith('whitelist add 04:b0:e7:aa:bb:cc');
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('add onu'));
+    expect(executeCommand).toHaveBeenCalledWith('onu 1 vlan port 1 vlan-mode tag pvid 400');
+  });
+
+  it('authorizeOnu() usa "add onu" (no whitelist) en un puerto SIN "auth mode mac" (ej. epon 1/2 en el mismo equipo)', async () => {
+    const runningConfigOut = fixture('show_running-config_auth_mode_mac.txt');
+    const upAfterAddOnu =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/2:1  04:b0:e7:aa:bb:dd Up      6301   1  3  1    CtcNegDone     30     0H0M5S           V3R017C10S125    --';
+
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/2') return Promise.resolve(upAfterAddOnu);
+      if (cmd === 'show running-config') return Promise.resolve(runningConfigOut);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/2',
+        onuId: 1,
+        modelTypeName: 'onu-01g',
+        serialNumber: '04:b0:e7:aa:bb:dd',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(executeCommand).toHaveBeenCalledWith('add onu 1 04:b0:e7:aa:bb:dd onu-01g');
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('whitelist add'));
+  });
+
+  it('authorizeOnu() reintenta "show onu upgrade-state" unas pocas veces y recién entonces responde ok:true si tarda en llegar a Up', async () => {
+    const stillDown =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:1  04:b0:e7:aa:bb:cc Down    6301   1  3  1    MpcpSla        30     0H0M0S           V3R017C10S125    --';
+    const nowUp =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:1  04:b0:e7:aa:bb:cc Up      6301   1  3  1    CtcNegDone     30     0H0M12S          V3R017C10S125    --';
+
+    let upgradeStateCalls = 0;
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') {
+        upgradeStateCalls += 1;
+        // 1er llamado: chequeo en vivo antes de autorizar (liveRow). Los
+        // siguientes son los reintentos de waitForOnuUp() -- recién al 3er
+        // reintento (4to llamado en total) responde "Up".
+        return Promise.resolve(upgradeStateCalls >= 4 ? nowUp : stillDown);
+      }
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+    jest.spyOn<any, any>(driver, 'delay').mockResolvedValue(undefined);
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 1,
+        modelTypeName: 'onu-01g',
+        serialNumber: '04:b0:e7:aa:bb:cc',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(upgradeStateCalls).toBe(4);
+  });
+
+  it('authorizeOnu() responde ok:false si la OLT acepta todos los comandos pero la ONU nunca llega a Up (no confía en "ningún comando tiró excepción" como prueba de éxito)', async () => {
+    const neverUp =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:3  d0:5f:af:46:ec:76 Down    f501   1  0  0    MpcpDiscovery  30     0H8M54S          V3.2.8           --';
+
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(neverUp);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+    jest.spyOn<any, any>(driver, 'delay').mockResolvedValue(undefined);
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 3,
+        modelTypeName: 'onu-01g',
+        serialNumber: 'd0:5f:af:46:ec:76',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('no llegó a "Up"');
+    expect(result.error).toContain('MpcpDiscovery');
+  });
+
   it.each([
     ['BLOCKED', 'onu 2 deactivate'],
     ['ACTIVE', 'onu 2 activate'],

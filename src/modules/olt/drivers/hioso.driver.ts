@@ -615,18 +615,22 @@ export class HiosoDriver implements IOltDriver {
    * puerto en este momento, se aborta en vez de mandar "add onu" a ciegas
    * contra un id que podría pertenecer a otro equipo ahora mismo.
    *
-   * Ejecuta luego generateAuthorizationScript() comando por comando (mismo
-   * patrón que ZteC320Driver.authorizeOnu()).
+   * CONFIRMADO EN PRODUCCIÓN (2026-12-14, MAC 04:b0:e7:d3:09:a6 en epon 1/1):
+   * cuando el puerto tiene "auth mode mac" (ver parsePortAuthMode()), "add
+   * onu <id> <mac> <type>" es DESTRUCTIVO sobre un onu_id que el puerto ya
+   * está manejando vía whitelist -- una ONU recién enlazada por "whitelist
+   * add" (Status pasó de Down/MpcpDiscovery a Up/MpcpSla en ~10-15s) volvió
+   * a Down/MpcpDiscovery al correr "add onu" sobre ese mismo id. En esos
+   * puertos el flujo correcto es "whitelist add <mac>" solamente -- "add
+   * onu" nunca se manda. Los puertos sin "auth mode mac" (abiertos) siguen
+   * usando "add onu" como antes (único modo confirmado contra ese caso).
    *
-   * NO VERIFICADO: el efecto de correr "add onu <id> <mac> <type>" contra un
-   * onu-id que YA está auto-registrado/en línea (ej. re-afirmar el binding
-   * del ONU real ya conectado). Solo se probó contra un id previamente libre
-   * sin hardware físico detrás (ver cli_command_tree.txt nota 12). Si en
-   * producción el modo de autorización del puerto permite auto-registro
-   * (como hoy en el equipo de pruebas), es posible que este paso sea
-   * redundante pero no se ha confirmado que sea inofensivo repetirlo sobre
-   * un ONU ya vivo — probarlo deliberadamente antes de confiar en este flujo
-   * para un ONU que ya aparece como discovered/auto-registrado.
+   * Tras ejecutar el script, reconsulta "show onu upgrade-state" unas pocas
+   * veces (waitForOnuUp) antes de devolver ok:true -- la OLT puede aceptar
+   * todos los comandos sin error y la ONU igual quedar en Down (ver el caso
+   * de d0:5f:af:46:ec:76, que nunca completó el enlace pese a estar en
+   * whitelist). No alcanza con "ningún comando tiró excepción" como prueba
+   * de que la autorización realmente prendió.
    */
   async authorizeOnu(
     params: OltConnectionParams,
@@ -637,10 +641,10 @@ export class HiosoDriver implements IOltDriver {
       await session.connectAndLogin();
 
       const slotPort = this.toBareSlotPort(config.ponInterface);
+      const mac = config.serialNumber.toLowerCase();
+
       const liveOutput = await session.executeCommand(`show onu upgrade-state epon ${slotPort}`);
-      const liveRow = this.parseOnuUpgradeStateRows(liveOutput).find(
-        (row) => row.mac === config.serialNumber.toLowerCase(),
-      );
+      const liveRow = this.parseOnuUpgradeStateRows(liveOutput).find((row) => row.mac === mac);
       if (!liveRow) {
         return {
           ok: false,
@@ -658,10 +662,25 @@ export class HiosoDriver implements IOltDriver {
         effectiveConfig = { ...config, onuId: assignedOnuId };
       }
 
-      const commands = this.generateAuthorizationScript(effectiveConfig);
+      const runningConfigOutput = await session.executeCommand('show running-config');
+      const useWhitelist = this.parsePortAuthMode(runningConfigOutput, config.ponInterface) === 'mac';
+
+      const commands = this.generateAuthorizationScript(effectiveConfig, { useWhitelist });
 
       for (const cmd of commands) {
         await session.executeCommand(cmd);
+      }
+
+      const verification = await this.waitForOnuUp(session, slotPort, mac);
+      if (!verification.ok) {
+        return {
+          ok: false,
+          error:
+            `La OLT aceptó los comandos de autorización pero la ONU no llegó a "Up" ` +
+            `(quedó en Status "${verification.lastStatus ?? 'desconocido'}" / CtcStatus "${verification.lastCtcStatus ?? '--'}"). ` +
+            'Revisá manualmente en la OLT antes de darla por autorizada.',
+          ...(assignedOnuId !== undefined ? { assignedOnuId } : {}),
+        };
       }
 
       return { ok: true, ...(assignedOnuId !== undefined ? { assignedOnuId } : {}) };
@@ -670,6 +689,73 @@ export class HiosoDriver implements IOltDriver {
     } finally {
       session.close();
     }
+  }
+
+  protected delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Reconsulta "show onu upgrade-state" hasta `attempts` veces (con
+   * `delayMs` entre intentos) buscando que la MAC autorizada llegue a
+   * Status "Up". Calibrado contra el único caso real observado en
+   * producción donde "whitelist add" sí completó el enlace: Up en ~10-15s
+   * (ver authorizeOnu()). Si tras todos los intentos sigue sin estar "Up",
+   * devuelve el último Status/CtcStatus visto para el mensaje de error --
+   * puede incluso haber desaparecido de la tabla (ver el caso real de una
+   * MAC recién borrada que tardó varios minutos en reaparecer), en cuyo
+   * caso ambos quedan `undefined`.
+   */
+  private async waitForOnuUp(
+    session: { executeCommand(cmd: string, timeoutMs?: number): Promise<string> },
+    slotPort: string,
+    mac: string,
+    attempts = 4,
+    delayMs = 5000,
+  ): Promise<{ ok: boolean; lastStatus?: string; lastCtcStatus?: string }> {
+    let lastStatus: string | undefined;
+    let lastCtcStatus: string | undefined;
+
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt > 0) {
+        await this.delay(delayMs);
+      }
+      const output = await session.executeCommand(`show onu upgrade-state epon ${slotPort}`);
+      const row = this.parseOnuUpgradeStateRows(output).find((r) => r.mac === mac);
+      lastStatus = row?.status;
+      lastCtcStatus = row?.ctcStatus;
+      if (row && /^up$/i.test(row.status)) {
+        return { ok: true };
+      }
+    }
+
+    return { ok: false, lastStatus, lastCtcStatus };
+  }
+
+  /**
+   * Lee "show running-config", sección "! Pon auth configuration", y
+   * determina si el puerto PON indicado tiene "auth mode mac" activo
+   * (confirmado en producción con epon 1/1; epon 1/2-1/4 en el mismo
+   * equipo no tenían esa línea -- el modo se configura por puerto, nunca
+   * asumir uno solo para toda la OLT). Reutiliza el mismo patrón de
+   * getVlanConfigForInterface(): la sección reaparece con un bloque
+   * "interface epon <slot>/<port>" por puerto, pero acá hay que acotar
+   * primero a la sección "Pon auth configuration" porque el mismo
+   * encabezado "interface epon <slot>/<port>" también aparece repetido en
+   * "White list configuration" / "Black list configuration".
+   */
+  private parsePortAuthMode(output: string, ponInterface: string): 'mac' | 'other' {
+    const target = ponInterface.trim().toLowerCase();
+    const sectionMatch = output.match(/!\s*Pon auth configuration[ \t]*\r?\n([\s\S]*?)\r?\n!\s/i);
+    if (!sectionMatch) {
+      return 'other';
+    }
+    const blocks = sectionMatch[1].split(/^\s*interface /im).slice(1);
+    const block = blocks.find((b) => b.split('\n')[0].trim().toLowerCase() === target);
+    if (!block) {
+      return 'other';
+    }
+    return /^\s*auth mode mac\s*$/im.test(block) ? 'mac' : 'other';
   }
 
   /**
@@ -1059,13 +1145,23 @@ export class HiosoDriver implements IOltDriver {
    * cli_command_tree.txt nota 14): FIR/CIR/PIR de subida + peso de subida +
    * peso de bajada + PIR/PBS de bajada. Sin perfil, no se toca el límite de
    * banda del ONU (queda en lo que el equipo traiga por defecto).
+   *
+   * `opts.useWhitelist` (decidido por authorizeOnu() leyendo en vivo
+   * parsePortAuthMode()): en un puerto con "auth mode mac" el primer
+   * comando es "whitelist add <mac>" en vez de "add onu <id> <mac> <type>"
+   * -- CONFIRMADO en producción (2026-12-14) que "add onu" rompe el enlace
+   * de una ONU que el puerto ya maneja por whitelist (vuelve a
+   * Down/MpcpDiscovery). El resto del script (bandwidth, VLAN por puerto
+   * LAN, exit/exit/write) es idéntico en ambos modos.
    */
-  generateAuthorizationScript(config: AuthorizeOnuParams): string[] {
+  generateAuthorizationScript(config: AuthorizeOnuParams, opts?: { useWhitelist?: boolean }): string[] {
     const slotPort = this.toBareSlotPort(config.ponInterface);
     const commands: string[] = [
       'configure terminal',
       `interface epon ${slotPort}`,
-      `add onu ${config.onuId} ${config.serialNumber} ${config.modelTypeName}`,
+      opts?.useWhitelist
+        ? `whitelist add ${config.serialNumber}`
+        : `add onu ${config.onuId} ${config.serialNumber} ${config.modelTypeName}`,
     ];
 
     const bandwidthCmd = this.buildBandwidthCommand(config.onuId, config.upKbps, config.downKbps);
