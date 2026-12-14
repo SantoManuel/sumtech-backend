@@ -250,6 +250,38 @@ describe('HiosoDriver', () => {
     });
   });
 
+  it('getUnconfiguredOnus() tras un delete: reporta las ONUs "Down"/"MpcpDiscovery" (físicamente presentes, reintentando registro) en vez de descartarlas (bug real confirmado en producción 2026-12-14, ver fixture capturada en vivo)', async () => {
+    const upgradeStateOut = fixture('show_onu_upgrade-state_post_delete.txt');
+
+    const executeCommand = jest.fn().mockResolvedValue(upgradeStateOut);
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.getUnconfiguredOnus(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      'epon 1/1',
+    );
+
+    expect(executeCommand).toHaveBeenCalledWith('show onu upgrade-state epon 1/1');
+    expect(result).toEqual([
+      {
+        ponInterface: 'epon 1/1',
+        onuIndex: '1',
+        serialNumber: '04:b0:e7:d3:09:a6',
+        vendor: 'HiOSO',
+      },
+      {
+        ponInterface: 'epon 1/1',
+        onuIndex: '3',
+        serialNumber: 'd0:5f:af:46:ec:76',
+        vendor: 'HiOSO',
+      },
+    ]);
+  });
+
   it('getUnconfiguredOnus() sin ponInterface: descubre los puertos EPON reales y consulta cada uno', async () => {
     const statusOut = fixture('show_interfaces_status.txt');
     const upgradeStateOut = fixture('show_onu_upgrade-state.txt');

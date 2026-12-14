@@ -423,13 +423,22 @@ export class HiosoDriver implements IOltDriver {
    * No existe un comando verificado que distinga "ONU vista pero sin VLAN
    * aplicada" de "ONU ya aprovisionada" sin una consulta extra por ONU (show
    * onu config epon <IF> <id>) — se reportan todas las ONUs con Status "Up"
-   * registradas a nivel PON/MAC. Las entradas "Down" se excluyen porque son
-   * bindings de MAC obsoletos (ver nota 6: una ONU con Status Down observada
-   * en hardware real resultó ser un registro viejo de otra prueba, no un
-   * equipo físicamente presente). Re-escanear una ONU ya autorizada es
-   * inofensivo: OnuManagementService.scanUnconfiguredOnus() solo crea
-   * status UNCONFIGURED para serialNumbers nuevos, nunca lo resetea en un
-   * registro ya existente.
+   * registradas a nivel PON/MAC, MÁS las que están "Down" pero con
+   * CtcStatus distinto de "--" (ver notas 11 y 12 de cli_command_tree.txt:
+   * tanto una ONU recién desactivada/eliminada que sigue reintentando
+   * registro, como un binding "add onu" recién creado esperando que el
+   * equipo físico enlace, aparecen como "Down"/"MpcpDiscovery" -- siguen
+   * físicamente presentes, no son basura). Solo se excluye "Down" con
+   * CtcStatus "--" (ver nota 6: una ONU con Status Down y sin actividad de
+   * negociación observada en hardware real resultó ser un registro viejo
+   * de otra prueba, no un equipo físicamente presente). Confirmado en
+   * producción (2026-12-14): tras un "delete onu <id>", el equipo físico
+   * queda en bucle de MPCP discovery para siempre bajo ese mismo
+   * slot/MAC -- sin este criterio adicional nunca vuelve a aparecer en la
+   * Bandeja Sin Configurar, quedando invisible para todo el sistema.
+   * Re-escanear una ONU ya autorizada es inofensivo: OnuManagementService.
+   * scanUnconfiguredOnus() solo crea status UNCONFIGURED para
+   * serialNumbers nuevos, nunca lo resetea en un registro ya existente.
    *
    * Si se pasa `ponInterface` (formato "epon 1/1", igual al `name` de
    * discoverInterfaces()), se consulta solo ese puerto. Si no se pasa
@@ -478,14 +487,24 @@ export class HiosoDriver implements IOltDriver {
     const results: DiscoveredUncfgOnu[] = [];
     const lines = output.split('\n');
 
+    // Columnas: OnuId MacAddress Status ChipId Ge Fe Pots CtcStatus CtcVer
+    // Uptime Firmware UpgradeState. Se capturan Status (grupo 3) y CtcStatus
+    // (grupo 4, saltando los 4 campos ChipId/Ge/Fe/Pots) para poder
+    // distinguir un "Down" realmente obsoleto (CtcStatus "--") de uno con
+    // actividad de negociación real (ej. "MpcpDiscovery").
+    const rowRegex =
+      /^\d+\/\d+:(\d+)\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\w+)\s+(?:\S+\s+){4}(\S+)/i;
+
     for (const line of lines) {
       const trimmed = line.trim();
-      const match = trimmed.match(/^\d+\/\d+:(\d+)\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\w+)/i);
+      const match = trimmed.match(rowRegex);
       if (!match) {
         continue;
       }
-      const [, onuId, mac, status] = match;
-      if (!/^up$/i.test(status)) {
+      const [, onuId, mac, status, ctcStatus] = match;
+      const isUp = /^up$/i.test(status);
+      const isPresentButUnlinked = !isUp && ctcStatus !== '--';
+      if (!isUp && !isPresentButUnlinked) {
         continue;
       }
 
