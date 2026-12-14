@@ -1,7 +1,8 @@
-import { HiosoDriver } from './hioso.driver';
+import { HiosoDriver, HiosoTelnetSession } from './hioso.driver';
 import { DriverNotImplementedError } from '../ports/olt-driver.port';
 import * as fs from 'fs';
 import * as path from 'path';
+import { EventEmitter } from 'events';
 
 const fixture = (name: string) =>
   fs.readFileSync(path.join(__dirname, '../../../../test/fixtures/hioso', name), 'utf8');
@@ -470,6 +471,49 @@ describe('HiosoDriver', () => {
     ]);
   });
 
+  it('generateAuthorizationScript() solo etiqueta los puertos LAN que la ONU realmente tiene (ethPorts del catálogo), no siempre 4', () => {
+    const commands = driver.generateAuthorizationScript({
+      ponInterface: 'epon 1/1',
+      onuId: 2,
+      modelTypeName: 'onu-01g',
+      ethPorts: 1,
+      serialNumber: '04:b0:e7:aa:bb:cc',
+      serviceVlan: 400,
+      managementMethod: 'OMCI',
+      operationMode: 'ROUTER',
+    });
+
+    expect(commands).toEqual([
+      'configure terminal',
+      'interface epon 1/1',
+      'add onu 2 04:b0:e7:aa:bb:cc onu-01g',
+      'onu 2 vlan port 1 vlan-mode tag pvid 400',
+      'exit',
+      'exit',
+      'write',
+    ]);
+  });
+
+  it('generateAuthorizationScript() conserva el comportamiento previo (4 puertos) si ethPorts no viene o es inválido', () => {
+    const commands = driver.generateAuthorizationScript({
+      ponInterface: 'epon 1/1',
+      onuId: 2,
+      modelTypeName: 'onu-01g',
+      ethPorts: 0,
+      serialNumber: '04:b0:e7:aa:bb:cc',
+      serviceVlan: 400,
+      managementMethod: 'OMCI',
+      operationMode: 'ROUTER',
+    });
+
+    expect(commands.filter((c) => c.includes('vlan port'))).toEqual([
+      'onu 2 vlan port 1 vlan-mode tag pvid 400',
+      'onu 2 vlan port 2 vlan-mode tag pvid 400',
+      'onu 2 vlan port 3 vlan-mode tag pvid 400',
+      'onu 2 vlan port 4 vlan-mode tag pvid 400',
+    ]);
+  });
+
   it('generateAuthorizationScript() agrega "onu <id> bandwidth <7 args>" cuando hay perfil de velocidad (gramática real confirmada)', () => {
     const commands = driver.generateAuthorizationScript({
       ponInterface: 'epon 1/1',
@@ -514,8 +558,18 @@ describe('HiosoDriver', () => {
     expect(commands).toContain('onu 2 bandwidth 100 100 512 8 8 1000000 1000000');
   });
 
-  it('authorizeOnu() ejecuta la secuencia de generateAuthorizationScript() y responde ok:true', async () => {
-    const executeCommand = jest.fn().mockResolvedValue('');
+  // MAC ya presente en epon 1/1 bajo el onu_id 2 -- usada por los tests de
+  // authorizeOnu() de abajo para pasar el chequeo en vivo de onu_id (Fase 2).
+  const LIVE_UPGRADE_STATE_ONU_2 =
+    'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+    '=======================================================================================================================\n' +
+    '1/1:2  04:b0:e7:aa:bb:cc Up      6301   1  3  1    CtcNegDone     30     0H3M42S          V3R017C10S125    --';
+
+  it('authorizeOnu() relee el onu_id en vivo, ejecuta la secuencia de generateAuthorizationScript() y responde ok:true', async () => {
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(LIVE_UPGRADE_STATE_ONU_2);
+      return Promise.resolve('');
+    });
     jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
       connectAndLogin: jest.fn().mockResolvedValue(undefined),
       executeCommand,
@@ -536,12 +590,14 @@ describe('HiosoDriver', () => {
     );
 
     expect(result.ok).toBe(true);
+    expect(result.assignedOnuId).toBeUndefined();
     expect(executeCommand).toHaveBeenCalledWith('add onu 2 04:b0:e7:aa:bb:cc onu-01g');
     expect(executeCommand).toHaveBeenCalledWith('onu 2 vlan port 4 vlan-mode tag pvid 400');
   });
 
   it('authorizeOnu() responde ok:false con el mensaje del equipo si un comando falla a mitad de secuencia', async () => {
     const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(LIVE_UPGRADE_STATE_ONU_2);
       if (cmd.startsWith('add onu')) {
         return Promise.reject(new Error('! De-register onu failed!'));
       }
@@ -568,6 +624,77 @@ describe('HiosoDriver', () => {
 
     expect(result.ok).toBe(false);
     expect(result.error).toBe('! De-register onu failed!');
+  });
+
+  it('authorizeOnu() usa el onu_id real reportado por la OLT cuando difiere del guardado en BD, y lo devuelve en assignedOnuId', async () => {
+    // La BD cree que esta MAC está en onu_id 2, pero la OLT ahora mismo la
+    // tiene en 1/1:5 (reasignación dinámica por MAC, ver nota 6 de
+    // cli_command_tree.txt) -- debe autorizar sobre el 5 real, no el 2 viejo.
+    const liveOutput =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:5  04:b0:e7:aa:bb:cc Up      6301   1  3  1    CtcNegDone     30     0H3M42S          V3R017C10S125    --';
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(liveOutput);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 2,
+        modelTypeName: 'onu-01g',
+        serialNumber: '04:b0:e7:aa:bb:cc',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.assignedOnuId).toBe(5);
+    expect(executeCommand).toHaveBeenCalledWith('add onu 5 04:b0:e7:aa:bb:cc onu-01g');
+    expect(executeCommand).not.toHaveBeenCalledWith('add onu 2 04:b0:e7:aa:bb:cc onu-01g');
+  });
+
+  it('authorizeOnu() falla sin ejecutar ningún comando de escritura si la MAC no aparece en el puerto ahora mismo', async () => {
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') {
+        return Promise.resolve(
+          'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+            '=======================================================================================================================',
+        );
+      }
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 2,
+        modelTypeName: 'onu-01g',
+        serialNumber: '04:b0:e7:aa:bb:cc',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('no aparece ahora mismo');
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('add onu'));
   });
 
   it.each([
@@ -971,5 +1098,41 @@ describe('HiosoDriver', () => {
 
       expect(result).toEqual([]);
     });
+  });
+});
+
+describe('HiosoTelnetSession.executeCommand() -- rechazo de comandos por la propia OLT', () => {
+  // Fake socket mínimo: EventEmitter + write(), igual al patrón ya usado en
+  // zte-c320.driver.spec.ts para ZteTelnetSession.
+  function createFakeSocket() {
+    const emitter = new EventEmitter() as EventEmitter & { write: jest.Mock; destroy: jest.Mock };
+    emitter.write = jest.fn();
+    emitter.destroy = jest.fn();
+    return emitter;
+  }
+
+  it('rechaza la promesa si la OLT responde con una línea "% ..." (antes se resolvía igual, ocultando el error al llamador)', async () => {
+    const session = new HiosoTelnetSession({ host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' });
+    const fakeSocket = createFakeSocket();
+    (session as any).socket = fakeSocket;
+
+    const promise = session.executeCommand('onu 2 vlan port 9 vlan-mode tag pvid 400', 5000);
+
+    fakeSocket.emit('data', Buffer.from('onu 2 vlan port 9 vlan-mode tag pvid 400\r\n% Invalid input\r\nEpon(config-epon1/1)#'));
+
+    await expect(promise).rejects.toThrow(/rechazó el comando.*% Invalid input/);
+  });
+
+  it('resuelve normalmente cuando la OLT acepta el comando (sin línea "%")', async () => {
+    const session = new HiosoTelnetSession({ host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' });
+    const fakeSocket = createFakeSocket();
+    (session as any).socket = fakeSocket;
+
+    const promise = session.executeCommand('show version', 5000);
+
+    fakeSocket.emit('data', Buffer.from('show version\r\nHiOSO HAT7304VXD-ADC V1.1.21\r\nEpon#'));
+
+    const result = await promise;
+    expect(result).toContain('V1.1.21');
   });
 });

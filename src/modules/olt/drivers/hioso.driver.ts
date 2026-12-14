@@ -483,9 +483,17 @@ export class HiosoDriver implements IOltDriver {
     return `${match[1]}/${match[2]}`;
   }
 
-  private parseOnuUpgradeState(output: string, slotPort: string): DiscoveredUncfgOnu[] {
-    const results: DiscoveredUncfgOnu[] = [];
-    const lines = output.split('\n');
+  /**
+   * Parsea TODAS las filas de "show onu upgrade-state epon <IF>" sin
+   * filtrar por estado -- usado tanto por parseOnuUpgradeState() (que sí
+   * filtra, para el descubrimiento de "sin configurar") como por
+   * authorizeOnu() (que necesita ver una MAC puntual sin importar su
+   * estado actual, para releer el onu_id real antes de autorizar).
+   */
+  private parseOnuUpgradeStateRows(
+    output: string,
+  ): Array<{ onuId: string; mac: string; status: string; ctcStatus: string }> {
+    const rows: Array<{ onuId: string; mac: string; status: string; ctcStatus: string }> = [];
 
     // Columnas: OnuId MacAddress Status ChipId Ge Fe Pots CtcStatus CtcVer
     // Uptime Firmware UpgradeState. Se capturan Status (grupo 3) y CtcStatus
@@ -495,28 +503,31 @@ export class HiosoDriver implements IOltDriver {
     const rowRegex =
       /^\d+\/\d+:(\d+)\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\w+)\s+(?:\S+\s+){4}(\S+)/i;
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      const match = trimmed.match(rowRegex);
+    for (const line of output.split('\n')) {
+      const match = line.trim().match(rowRegex);
       if (!match) {
         continue;
       }
       const [, onuId, mac, status, ctcStatus] = match;
-      const isUp = /^up$/i.test(status);
-      const isPresentButUnlinked = !isUp && ctcStatus !== '--';
-      if (!isUp && !isPresentButUnlinked) {
-        continue;
-      }
-
-      results.push({
-        ponInterface: `epon ${slotPort}`,
-        onuIndex: onuId,
-        serialNumber: mac.toLowerCase(),
-        vendor: 'HiOSO',
-      });
+      rows.push({ onuId, mac: mac.toLowerCase(), status, ctcStatus });
     }
 
-    return results;
+    return rows;
+  }
+
+  private parseOnuUpgradeState(output: string, slotPort: string): DiscoveredUncfgOnu[] {
+    return this.parseOnuUpgradeStateRows(output)
+      .filter((row) => {
+        const isUp = /^up$/i.test(row.status);
+        const isPresentButUnlinked = !isUp && row.ctcStatus !== '--';
+        return isUp || isPresentButUnlinked;
+      })
+      .map((row) => ({
+        ponInterface: `epon ${slotPort}`,
+        onuIndex: row.onuId,
+        serialNumber: row.mac,
+        vendor: 'HiOSO',
+      }));
   }
 
   /**
@@ -593,8 +604,19 @@ export class HiosoDriver implements IOltDriver {
   }
 
   /**
-   * Ejecuta generateAuthorizationScript() comando por comando (mismo patrón
-   * que ZteC320Driver.authorizeOnu()).
+   * Antes de generar/ejecutar el script de autorización, relee
+   * "show onu upgrade-state epon <IF>" y busca la fila de esta MAC en vivo
+   * -- el onu_id guardado en Postgres es un snapshot del último escaneo, y
+   * este hardware asigna onu_id por MAC de forma dinámica (ver
+   * cli_command_tree.txt nota 6: "nunca asumir el onu-id, siempre releerlo
+   * del equipo"). Si el id real difiere del guardado, se usa el real (y se
+   * devuelve en `assignedOnuId` para que OnuManagementService persista el
+   * valor correcto en onu.onuIndex). Si la MAC no aparece en absoluto en el
+   * puerto en este momento, se aborta en vez de mandar "add onu" a ciegas
+   * contra un id que podría pertenecer a otro equipo ahora mismo.
+   *
+   * Ejecuta luego generateAuthorizationScript() comando por comando (mismo
+   * patrón que ZteC320Driver.authorizeOnu()).
    *
    * NO VERIFICADO: el efecto de correr "add onu <id> <mac> <type>" contra un
    * onu-id que YA está auto-registrado/en línea (ej. re-afirmar el binding
@@ -606,17 +628,43 @@ export class HiosoDriver implements IOltDriver {
    * un ONU ya vivo — probarlo deliberadamente antes de confiar en este flujo
    * para un ONU que ya aparece como discovered/auto-registrado.
    */
-  async authorizeOnu(params: OltConnectionParams, config: AuthorizeOnuParams): Promise<{ ok: boolean; error?: string }> {
+  async authorizeOnu(
+    params: OltConnectionParams,
+    config: AuthorizeOnuParams,
+  ): Promise<{ ok: boolean; error?: string; assignedOnuId?: number }> {
     const session = this.createSession(params);
     try {
       await session.connectAndLogin();
-      const commands = this.generateAuthorizationScript(config);
+
+      const slotPort = this.toBareSlotPort(config.ponInterface);
+      const liveOutput = await session.executeCommand(`show onu upgrade-state epon ${slotPort}`);
+      const liveRow = this.parseOnuUpgradeStateRows(liveOutput).find(
+        (row) => row.mac === config.serialNumber.toLowerCase(),
+      );
+      if (!liveRow) {
+        return {
+          ok: false,
+          error: `La MAC ${config.serialNumber} no aparece ahora mismo en epon ${slotPort}; volvé a escanear antes de autorizar (puede estar desconectada o en otro puerto).`,
+        };
+      }
+
+      let effectiveConfig = config;
+      let assignedOnuId: number | undefined;
+      if (String(liveRow.onuId) !== String(config.onuId)) {
+        assignedOnuId = Number(liveRow.onuId);
+        this.logger.warn(
+          `[HIOSO] onu_id desactualizado para MAC ${config.serialNumber} en epon ${slotPort}: la base tenía ${config.onuId}, la OLT reporta ${liveRow.onuId} ahora mismo. Se usa el de la OLT.`,
+        );
+        effectiveConfig = { ...config, onuId: assignedOnuId };
+      }
+
+      const commands = this.generateAuthorizationScript(effectiveConfig);
 
       for (const cmd of commands) {
         await session.executeCommand(cmd);
       }
 
-      return { ok: true };
+      return { ok: true, ...(assignedOnuId !== undefined ? { assignedOnuId } : {}) };
     } catch (err: any) {
       return { ok: false, error: err.message };
     } finally {
@@ -997,6 +1045,14 @@ export class HiosoDriver implements IOltDriver {
    * ZteC320Driver, esto NO conecta con GenieACS/CpeConfiguratorService —
    * esa integración se orquesta aparte desde OnuManagementService.
    *
+   * Los puertos LAN a etiquetar se toman de `config.ethPorts` (net.onu_types.eth_ports),
+   * no de un fijo "siempre 4" -- una ONU de un solo puerto (ej. Ge:1, Fe:0 en
+   * "show onu upgrade-state") no tiene puertos 2/3/4 físicos, y mandarle
+   * "onu <id> vlan port 2 ..." a un puerto inexistente es exactamente el tipo
+   * de comando que la OLT puede rechazar o aplicar de forma indefinida. Sin
+   * `ethPorts` válido en el catálogo, se conserva el comportamiento previo
+   * (4 puertos, el máximo real observado en este hardware).
+   *
    * Si `config.upKbps`/`config.downKbps` vienen definidos (el usuario eligió
    * un perfil de velocidad), se agrega "onu <id> bandwidth <7 argumentos>",
    * gramática completa confirmada contra hardware real (ver
@@ -1017,7 +1073,9 @@ export class HiosoDriver implements IOltDriver {
       commands.push(bandwidthCmd);
     }
 
-    for (let lanPort = 1; lanPort <= 4; lanPort++) {
+    const lanPortCount =
+      Number.isInteger(config.ethPorts) && config.ethPorts! >= 1 ? Math.min(config.ethPorts!, 4) : 4;
+    for (let lanPort = 1; lanPort <= lanPortCount; lanPort++) {
       commands.push(`onu ${config.onuId} vlan port ${lanPort} vlan-mode tag pvid ${config.serviceVlan}`);
     }
 
@@ -1146,7 +1204,7 @@ export class HiosoDriver implements IOltDriver {
  * salto de línea en blanco (verificado en reconocimiento real, no un --More--
  * tipo Cisco que se continúa con espacio).
  */
-class HiosoTelnetSession {
+export class HiosoTelnetSession {
   private socket: net.Socket | null = null;
   private buffer = '';
 
@@ -1277,6 +1335,21 @@ class HiosoTelnetSession {
           const cleanLines = lines
             .map((l) => l.trim())
             .filter((l) => l.length > 0 && !l.includes(command) && !/#\s*$/.test(l));
+
+          // Esta CLI marca el rechazo de un comando con una línea que arranca
+          // en "%" ("% Unknown command", "% Invalid input", "% Incomplete
+          // command.", ver cli_command_tree.txt notas 11/13 y la línea 108).
+          // Antes de este chequeo, executeCommand() resolvía igual aunque la
+          // OLT hubiera rechazado el comando -- el llamador (ej. authorizeOnu)
+          // nunca se enteraba y el ERP podía marcar la operación como exitosa
+          // sin serlo. Ningún fixture real capturado usa "%" para otra cosa
+          // (los mensajes "! Onu X offline/invalid" de show_onu_optical-ddm ya
+          // se parsean aparte, no se tocan acá).
+          const cliErrorLine = cleanLines.find((l) => /^%/.test(l));
+          if (cliErrorLine) {
+            reject(new Error(`La OLT HiOSO rechazó el comando "${command}": ${cliErrorLine}`));
+            return;
+          }
 
           resolve(cleanLines.join('\n'));
         }
