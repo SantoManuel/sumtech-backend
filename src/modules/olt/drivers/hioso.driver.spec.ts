@@ -770,6 +770,80 @@ describe('HiosoDriver', () => {
     expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('whitelist add'));
   });
 
+  it('authorizeOnu() usa SIEMPRE "onu-01g" como argumento ONU-TYPE en "add onu", nunca config.modelTypeName -- el catálogo es cosmético, no un literal de CLI probado', async () => {
+    const liveOutput =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/2:1  04:b0:e7:aa:bb:dd Up      6301   1  3  1    CtcNegDone     30     0H0M5S           V3R017C10S125    --';
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/2') return Promise.resolve(liveOutput);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/2',
+        onuId: 1,
+        // Nombre de catálogo deliberadamente distinto al literal real de CLI
+        // -- simula un onu-type mal cargado o renombrado por un operador.
+        modelTypeName: 'HiOSO-EPON-generico-nunca-probado',
+        serialNumber: '04:b0:e7:aa:bb:dd',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(executeCommand).toHaveBeenCalledWith('add onu 1 04:b0:e7:aa:bb:dd onu-01g');
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('HiOSO-EPON-generico-nunca-probado'));
+  });
+
+  it('authorizeOnu() lee Ge/Fe EN VIVO de "show onu upgrade-state" para decidir cuántos puertos LAN etiquetar -- ignora config.ethPorts (catálogo), reproduce el bug real "% Onu port shold be 1-1" (2026-12-14)', async () => {
+    const liveOutputOnePort =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:3  d0:5f:af:46:ec:76 Up      f501   1  0  0    CtcNegDone     30     0H0M5S           V3.2.8           --';
+    const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+      if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(liveOutputOnePort);
+      return Promise.resolve('');
+    });
+    jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+      connectAndLogin: jest.fn().mockResolvedValue(undefined),
+      executeCommand,
+      close: jest.fn(),
+    });
+
+    const result = await driver.authorizeOnu(
+      { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+      {
+        ponInterface: 'epon 1/1',
+        onuId: 3,
+        modelTypeName: 'onu-01g',
+        // El catálogo HiOSO siempre cae al default de la entidad (4) porque
+        // su descripción nunca matchea el parser de puertos del servicio --
+        // acá se simula ese mismo valor erróneo llegando desde buildAuthorizeParams().
+        ethPorts: 4,
+        serialNumber: 'd0:5f:af:46:ec:76',
+        serviceVlan: 400,
+        managementMethod: 'OMCI',
+        operationMode: 'ROUTER',
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(executeCommand).toHaveBeenCalledWith('onu 3 vlan port 1 vlan-mode tag pvid 400');
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 2'));
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 3'));
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 4'));
+  });
+
   it('authorizeOnu() reintenta "show onu upgrade-state" unas pocas veces y recién entonces responde ok:true si tarda en llegar a Up', async () => {
     const stillDown =
       'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
@@ -967,15 +1041,12 @@ describe('HiosoDriver', () => {
     expect(executeCommand).toHaveBeenCalledWith('onu 2 factory');
   });
 
-  it('getOnuTypes() retorna el tipo confirmado onu-01g para EPON', async () => {
+  it('getOnuTypes() retorna un único tipo genérico con name "HiOSO-<algo>" (para que el catálogo lo parsee como vendor "HiOSO", no el literal de CLI "onu-01g")', async () => {
     const types = await driver.getOnuTypes({ host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' });
-    expect(types).toEqual([
-      {
-        name: 'onu-01g',
-        ponType: 'epon',
-        description: 'ONU EPON Genérica (1-4 puertos LAN)',
-      },
-    ]);
+    expect(types).toHaveLength(1);
+    expect(types[0].ponType).toBe('epon');
+    expect(types[0].name.toUpperCase()).toMatch(/^HIOS/);
+    expect(types[0].name).not.toBe('onu-01g');
   });
 
   it('findTcontProfileByName/ensureTcontProfile/configureVlanTranslation siguen sin implementar: este hardware no tiene perfiles DBA guardados ni evidencia de VLAN translation', async () => {

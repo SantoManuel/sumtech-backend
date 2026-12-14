@@ -28,6 +28,17 @@ import {
 const VENDOR = 'HIOSO';
 
 /**
+ * Único string de ONU-TYPE confirmado contra hardware real para la gramática
+ * "add onu <id> <mac> <type>" (ver cli_command_tree.txt nota 12). Vive como
+ * constante -- no se toma de `config.modelTypeName` (catálogo) -- porque
+ * este hardware no tiene un registro real de tipos por modelo: cualquier
+ * nombre que el operador elija en el catálogo (`net.onu_types`) es cosmético,
+ * nunca debe terminar siendo el literal que se manda a la OLT sin haber sido
+ * probado en vivo.
+ */
+const CONFIRMED_ONU_TYPE_CLI_VALUE = 'onu-01g';
+
+/**
  * Driver para HiOSO (probado contra HAT7304VXD-ADC, firmware V1.1.21).
  *
  * Solo las operaciones cubiertas por reconocimiento real de CLI (ver
@@ -488,28 +499,32 @@ export class HiosoDriver implements IOltDriver {
    * filtrar por estado -- usado tanto por parseOnuUpgradeState() (que sí
    * filtra, para el descubrimiento de "sin configurar") como por
    * authorizeOnu() (que necesita ver una MAC puntual sin importar su
-   * estado actual, para releer el onu_id real antes de autorizar).
+   * estado actual, para releer el onu_id real antes de autorizar y los
+   * puertos Ethernet reales -- ver `ge`/`fe` más abajo).
    */
   private parseOnuUpgradeStateRows(
     output: string,
-  ): Array<{ onuId: string; mac: string; status: string; ctcStatus: string }> {
-    const rows: Array<{ onuId: string; mac: string; status: string; ctcStatus: string }> = [];
+  ): Array<{ onuId: string; mac: string; status: string; ge: number; fe: number; ctcStatus: string }> {
+    const rows: Array<{ onuId: string; mac: string; status: string; ge: number; fe: number; ctcStatus: string }> = [];
 
     // Columnas: OnuId MacAddress Status ChipId Ge Fe Pots CtcStatus CtcVer
-    // Uptime Firmware UpgradeState. Se capturan Status (grupo 3) y CtcStatus
-    // (grupo 4, saltando los 4 campos ChipId/Ge/Fe/Pots) para poder
+    // Uptime Firmware UpgradeState. Se capturan Status (grupo 3), Ge/Fe
+    // (grupos 5/6 -- cantidad REAL de puertos Ethernet de ESTE equipo
+    // físico puntual, no un valor de catálogo por "tipo"; ver authorizeOnu()
+    // y el caso real confirmado en producción 2026-12-14: "% Onu port shold
+    // be 1-1" en un equipo con Ge:1 Fe:0) y CtcStatus (grupo 7) para poder
     // distinguir un "Down" realmente obsoleto (CtcStatus "--") de uno con
     // actividad de negociación real (ej. "MpcpDiscovery").
     const rowRegex =
-      /^\d+\/\d+:(\d+)\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\w+)\s+(?:\S+\s+){4}(\S+)/i;
+      /^\d+\/\d+:(\d+)\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})\s+(\w+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+(\S+)/i;
 
     for (const line of output.split('\n')) {
       const match = line.trim().match(rowRegex);
       if (!match) {
         continue;
       }
-      const [, onuId, mac, status, ctcStatus] = match;
-      rows.push({ onuId, mac: mac.toLowerCase(), status, ctcStatus });
+      const [, onuId, mac, status, , ge, fe, ctcStatus] = match;
+      rows.push({ onuId, mac: mac.toLowerCase(), status, ge: parseInt(ge, 10), fe: parseInt(fe, 10), ctcStatus });
     }
 
     return rows;
@@ -659,7 +674,19 @@ export class HiosoDriver implements IOltDriver {
         this.logger.warn(
           `[HIOSO] onu_id desactualizado para MAC ${config.serialNumber} en epon ${slotPort}: la base tenía ${config.onuId}, la OLT reporta ${liveRow.onuId} ahora mismo. Se usa el de la OLT.`,
         );
-        effectiveConfig = { ...config, onuId: assignedOnuId };
+        effectiveConfig = { ...effectiveConfig, onuId: assignedOnuId };
+      }
+
+      // Los puertos LAN reales de ESTE equipo salen de Ge/Fe de
+      // "show onu upgrade-state" -- NUNCA del catálogo `net.onu_types`
+      // (config.ethPorts): este hardware no tiene un registro real de
+      // "tipos" por modelo (getOnuTypes() siempre devuelve el mismo valor
+      // genérico), así que `ethPorts` del catálogo no distingue un equipo
+      // de 1 puerto de uno de 4. Confirmado en producción (2026-12-14):
+      // "% Onu port shold be 1-1" en un equipo con Ge:1/Fe:0 que la
+      // autorización trató como si tuviera 4 puertos.
+      if (Number.isInteger(liveRow.ge) && Number.isInteger(liveRow.fe)) {
+        effectiveConfig = { ...effectiveConfig, ethPorts: liveRow.ge + liveRow.fe };
       }
 
       const runningConfigOutput = await session.executeCommand('show running-config');
@@ -941,16 +968,34 @@ export class HiosoDriver implements IOltDriver {
   }
 
   /**
-   * Catálogo de tipos de ONU confirmados para esta OLT EPON.
-   * HiOSO utiliza el identificador "onu-01g" en su gramática ("add onu <id> <mac> onu-01g")
-   * para ONUs EPON genéricas estándar (1 a 4 puertos LAN).
+   * Catálogo de tipos de ONU para esta OLT EPON -- en los hechos no hay
+   * nada que descubrir: este hardware no tiene un comando real de "tipos"
+   * por modelo (confirmado, ver nota 12 de cli_command_tree.txt), así que
+   * siempre se devuelve el mismo único valor genérico. Esto existe solo
+   * para que OltCatalogsService.getOltOnuTypesCatalog() no bloquee la
+   * autorización por falta de tipos (ver ese método); nunca se interpreta
+   * como "modelo real descubierto en la OLT".
+   *
+   * `name: 'HiOSO-EPON'` es deliberado -- OltCatalogsService.
+   * splitDiscoveredOnuTypeName() parte este string por el primer guion en
+   * vendor="HiOSO"/modelo="EPON", coincidiendo con el `vendor` real que
+   * getUnconfiguredOnus() le pone a toda ONU descubierta en este driver
+   * ("HiOSO"). Antes acá se devolvía literalmente "onu-01g" (el string que
+   * la OLT exige como argumento ONU-TYPE) y quedaba partido en
+   * vendor="onu"/modelo="01g" -- nunca coincidía con "HiOSO", así que el
+   * modal de autorización mostraba la advertencia "ningún tipo coincide
+   * con el fabricante real" en TODAS las autorizaciones de este vendor
+   * (confirmado 2026-12-14). Por eso el literal real de CLI vive aparte,
+   * en `CONFIRMED_ONU_TYPE_CLI_VALUE` (ver generateAuthorizationScript) --
+   * lo que se devuelve acá es puramente para que el catálogo se vea
+   * coherente en la UI, nunca se manda tal cual a la OLT.
    */
   async getOnuTypes(params: OltConnectionParams): Promise<DiscoveredOnuType[]> {
     return [
       {
-        name: 'onu-01g',
+        name: 'HiOSO-EPON',
         ponType: 'epon',
-        description: 'ONU EPON Genérica (1-4 puertos LAN)',
+        description: 'ONU EPON genérica HiOSO -- la cantidad real de puertos LAN se lee en vivo por equipo (Ge/Fe de "show onu upgrade-state"), no depende de este catálogo.',
       },
     ];
   }
@@ -1115,29 +1160,33 @@ export class HiosoDriver implements IOltDriver {
    * "add onu <1-128> <MAC> <ONU-TYPE>" + "onu <id> vlan port <1-4> vlan-mode
    * tag pvid <vlan>" — ambos con sintaxis confirmada contra hardware real
    * (ver cli_command_tree.txt notas 12 y la sintaxis de VLAN ya verificada
-   * desde "show running-config" en sesiones anteriores). 4 puertos LAN fijos
-   * porque es lo único observado en el equipo real (mismo patrón que el
-   * resto de este driver, no una suposición nueva).
+   * desde "show running-config" en sesiones anteriores).
    *
    * `config.serialNumber` ya es la MAC del ONU (así quedó definido en
    * getUnconfiguredOnus() — no hay un serial con prefijo de fabricante en
-   * este hardware EPON). `config.modelTypeName` debe ser un ONU-TYPE real
-   * para HiOSO (ej. "onu-01g", el único valor confirmado contra este
-   * firmware) — si el catálogo `net.onu_types` no tiene todavía una entrada
-   * HiOSO real con el `vendorTypeName` correcto, este comando fallará o
-   * usará un tipo inválido; eso es un problema de datos de catálogo
-   * pendiente (ver sumtech_olt_driver_vendor_routing), no algo que este
-   * driver deba adivinar. Si `managementMethod === 'TR069'`, igual que en
-   * ZteC320Driver, esto NO conecta con GenieACS/CpeConfiguratorService —
-   * esa integración se orquesta aparte desde OnuManagementService.
+   * este hardware EPON). El argumento ONU-TYPE que se manda a la OLT es
+   * SIEMPRE `CONFIRMED_ONU_TYPE_CLI_VALUE` ("onu-01g"), nunca
+   * `config.modelTypeName` -- CONFIRMADO (2026-12-14) que este hardware no
+   * tiene un registro real de "tipos" por modelo (getOnuTypes() devuelve un
+   * único valor genérico, no algo descubierto en la OLT); lo que el
+   * operador elija en el catálogo `net.onu_types` es puramente cosmético
+   * para la UI (vendor/modelo a mostrar), y usarlo como literal de CLI
+   * arriesgaba mandar un string nunca probado contra el equipo real. Si
+   * `managementMethod === 'TR069'`, igual que en ZteC320Driver, esto NO
+   * conecta con GenieACS/CpeConfiguratorService — esa integración se
+   * orquesta aparte desde OnuManagementService.
    *
-   * Los puertos LAN a etiquetar se toman de `config.ethPorts` (net.onu_types.eth_ports),
-   * no de un fijo "siempre 4" -- una ONU de un solo puerto (ej. Ge:1, Fe:0 en
-   * "show onu upgrade-state") no tiene puertos 2/3/4 físicos, y mandarle
-   * "onu <id> vlan port 2 ..." a un puerto inexistente es exactamente el tipo
-   * de comando que la OLT puede rechazar o aplicar de forma indefinida. Sin
-   * `ethPorts` válido en el catálogo, se conserva el comportamiento previo
-   * (4 puertos, el máximo real observado en este hardware).
+   * Los puertos LAN a etiquetar se toman de `config.ethPorts` -- pero para
+   * este driver ese valor NUNCA sale del catálogo (`net.onu_types.eth_ports`,
+   * poco confiable por lo mismo de arriba: un solo "tipo" genérico no puede
+   * representar equipos de 1 a 4 puertos reales). authorizeOnu() lo
+   * sobrescribe con Ge+Fe leídos en vivo de "show onu upgrade-state" para
+   * ESTE equipo puntual antes de llamar a este método (ver authorizeOnu()
+   * y el caso real confirmado en producción: "% Onu port shold be 1-1" en
+   * un equipo de 1 solo puerto tratado como si tuviera 4). Sin un
+   * `ethPorts` numérico (ej. una llamada directa a este método sin pasar
+   * por authorizeOnu(), como el preview de OnuManagementService), se
+   * conserva el comportamiento previo de 4 puertos como mejor esfuerzo.
    *
    * Si `config.upKbps`/`config.downKbps` vienen definidos (el usuario eligió
    * un perfil de velocidad), se agrega "onu <id> bandwidth <7 argumentos>",
@@ -1161,7 +1210,7 @@ export class HiosoDriver implements IOltDriver {
       `interface epon ${slotPort}`,
       opts?.useWhitelist
         ? `whitelist add ${config.serialNumber}`
-        : `add onu ${config.onuId} ${config.serialNumber} ${config.modelTypeName}`,
+        : `add onu ${config.onuId} ${config.serialNumber} ${CONFIRMED_ONU_TYPE_CLI_VALUE}`,
     ];
 
     const bandwidthCmd = this.buildBandwidthCommand(config.onuId, config.upKbps, config.downKbps);
