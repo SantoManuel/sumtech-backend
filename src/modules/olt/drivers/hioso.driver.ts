@@ -787,12 +787,129 @@ export class HiosoDriver implements IOltDriver {
 
   /**
    * Este hardware EPON no tiene ningún comando para apuntar la ONU al ACS
-   * desde la propia OLT -- mismo motivo que `tr069AutoProvisioning: false`
-   * (ver `getCapabilityNotes`). El WAN debe configurarse manualmente en la
-   * propia ONU.
+   * desde la propia OLT -- eso no cambia, sigue sin existir (ver
+   * `tr069AutoProvisioning: false` en `getCapabilityNotes`). Pero el ONU
+   * conectado puede tener SU PROPIO cliente TR-069 nativo (independiente del
+   * fabricante/firmware de esta OLT), y lo único que le falta para llegar al
+   * ACS es que el tráfico de gestión tenga por dónde salir -- exactamente lo
+   * mismo que ya resuelve `authorizeOnu()` para Internet, con el mismo
+   * comando confirmado ("onu <id> vlan port <n> vlan-mode tag pvid <vlan>"),
+   * aplicado a un puerto LAN DISTINTO del que ya usa Internet (ver nota de
+   * `findFreeLanPortForManagementVlan`: un puerto solo admite un pvid a la
+   * vez, no se puede apilar una segunda VLAN sobre el mismo puerto sin
+   * evidencia de que ese comando lo permita).
+   *
+   * Devuelve `{ok: true, warning: ...}` (nunca `{ok:false}`) cuando sí
+   * etiqueta un puerto -- la configuración OMCI del ACS en sí sigue
+   * pendiente de un paso manual en la GUI del propio ONU, pero la VLAN de
+   * gestión ya quedó lista en la OLT. `{ok:false}` solo si la MAC no
+   * aparece en el puerto ahora mismo, o si no queda ningún puerto LAN libre
+   * para dedicar a gestión (equipo de 1 solo puerto, o todos ya ocupados).
    */
-  async applyTr069Management(params: OltConnectionParams, config: AuthorizeOnuParams): Promise<{ ok: boolean; error?: string }> {
-    return { ok: false, error: new DriverNotImplementedError(VENDOR, 'applyTr069Management').message };
+  async applyTr069Management(
+    params: OltConnectionParams,
+    config: AuthorizeOnuParams,
+  ): Promise<{ ok: boolean; error?: string; warning?: string }> {
+    const session = this.createSession(params);
+    try {
+      await session.connectAndLogin();
+      const plan = await this.planManagementVlanPort(session, config);
+      if (!plan.ok) {
+        return { ok: false, error: plan.error };
+      }
+
+      await session.executeCommand('configure terminal');
+      await session.executeCommand(`interface epon ${plan.slotPort}`);
+      await session.executeCommand(`onu ${config.onuId} vlan port ${plan.freePort} vlan-mode tag pvid ${config.tr069Vlan}`);
+      await session.executeCommand('exit');
+      await session.executeCommand('exit');
+      await session.executeCommand('write');
+
+      return {
+        ok: true,
+        warning:
+          `La OLT etiquetó el puerto LAN ${plan.freePort} de esta ONU con la VLAN de gestión ${config.tr069Vlan}, ` +
+          `pero este hardware no tiene forma de apuntar la ONU al ACS por OMCI. Conectá el equipo de gestión a ese ` +
+          `puerto y configurá manualmente en la GUI del propio ONU: Servidor ACS ${config.tr069Url}` +
+          `${config.tr069AcsUsername ? `, usuario ACS "${config.tr069AcsUsername}"` : ''}` +
+          `, en la VLAN ${config.tr069Vlan}.`,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
+    } finally {
+      session.close();
+    }
+  }
+
+  /**
+   * Previsualización (dry-run) de `applyTr069Management()`: misma detección
+   * en vivo de MAC/puertos, pero nunca ejecuta el comando de VLAN -- solo lo
+   * arma como string para que el operador lo vea antes de aplicar.
+   */
+  async previewTr069Plan(params: OltConnectionParams, config: AuthorizeOnuParams): Promise<string[]> {
+    const session = this.createSession(params);
+    try {
+      await session.connectAndLogin();
+      const plan = await this.planManagementVlanPort(session, config);
+      if (!plan.ok) {
+        return [];
+      }
+      return [
+        'configure terminal',
+        `interface epon ${plan.slotPort}`,
+        `onu ${config.onuId} vlan port ${plan.freePort} vlan-mode tag pvid ${config.tr069Vlan}`,
+        'exit',
+        'exit',
+        'write',
+      ];
+    } finally {
+      session.close();
+    }
+  }
+
+  /**
+   * Determina, EN VIVO, qué puerto LAN usar para la VLAN de gestión:
+   * 1. Confirma que la MAC sigue presente en el puerto (misma verificación
+   *    que authorizeOnu(), vía parseOnuUpgradeStateRows) y lee Ge/Fe reales.
+   * 2. Lee "show onu config epon <IF> <id>" para ver qué puertos YA tienen
+   *    un "vlan port <n> vlan-mode ..." aplicado (ocupados por Internet).
+   * 3. Elige el primer puerto 1..(Ge+Fe) que no esté en esa lista.
+   * Sin puerto libre (equipo de 1 solo puerto, o todos ocupados), falla con
+   * un motivo explícito -- nunca inventa un puerto ni pisa el de Internet.
+   */
+  private async planManagementVlanPort(
+    session: { executeCommand(cmd: string, timeoutMs?: number): Promise<string> },
+    config: AuthorizeOnuParams,
+  ): Promise<{ ok: true; slotPort: string; freePort: number } | { ok: false; error: string }> {
+    const slotPort = this.toBareSlotPort(config.ponInterface);
+    const mac = config.serialNumber.toLowerCase();
+
+    const liveOutput = await session.executeCommand(`show onu upgrade-state epon ${slotPort}`);
+    const liveRow = this.parseOnuUpgradeStateRows(liveOutput).find((row) => row.mac === mac);
+    if (!liveRow) {
+      return {
+        ok: false,
+        error: `La MAC ${config.serialNumber} no aparece ahora mismo en epon ${slotPort}; volvé a escanear antes de aplicar TR-069.`,
+      };
+    }
+    const totalPorts = liveRow.ge + liveRow.fe;
+
+    const configOutput = await session.executeCommand(`show onu config epon ${slotPort} ${config.onuId}`);
+    const occupiedPorts = new Set(
+      Array.from(configOutput.matchAll(/onu\s+\d+\s+vlan\s+port\s+(\d+)\s+vlan-mode/gi)).map((m) => parseInt(m[1], 10)),
+    );
+
+    const freePort = Array.from({ length: totalPorts }, (_, i) => i + 1).find((p) => !occupiedPorts.has(p));
+    if (!freePort) {
+      return {
+        ok: false,
+        error:
+          `Esta ONU tiene ${totalPorts} puerto(s) LAN, todos ya asignados a Internet -- no hay un puerto libre ` +
+          `para dedicar a la VLAN de gestión.`,
+      };
+    }
+
+    return { ok: true, slotPort, freePort };
   }
 
   /**
@@ -1336,7 +1453,7 @@ export class HiosoDriver implements IOltDriver {
   getCapabilityNotes(): Partial<Record<keyof OltDriverCapabilities, string>> {
     return {
       chassisCards: 'Este equipo (HAT7304VXD-ADC) es una unidad EPON compacta de 4 puertos, sin chasis modular ni tarjetas intercambiables -- esta sección no aplica a este modelo.',
-      tr069AutoProvisioning: 'Este hardware EPON no tiene ningún comando para apuntar la ONU al ACS desde la OLT -- generateAuthorizationScript() solo registra la ONU, aplica ancho de banda y etiqueta VLAN, nunca toca WAN/TR-069. El WAN debe configurarse manualmente en la propia ONU.',
+      tr069AutoProvisioning: 'Esta OLT no tiene ningún comando para apuntar la ONU al ACS por OMCI -- eso siempre se configura a mano en la GUI del propio equipo. Al aplicar el perfil, la OLT sí deja lista la VLAN de gestión en un puerto LAN dedicado (si el equipo tiene uno libre), para que el cliente TR-069 nativo de la ONU (si lo tiene) pueda llegar al ACS.',
     };
   }
 }

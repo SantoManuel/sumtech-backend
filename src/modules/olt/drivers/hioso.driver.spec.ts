@@ -57,9 +57,10 @@ describe('HiosoDriver', () => {
     expect(Object.keys(notes).sort()).toEqual(['chassisCards', 'tr069AutoProvisioning']);
   });
 
-  it('getCapabilityNotes() explica tr069AutoProvisioning como ausencia arquitectónica EPON, no como "falta implementar"', () => {
+  it('getCapabilityNotes() explica tr069AutoProvisioning como "no puede apuntar al ACS por OMCI, pero sí prepara la VLAN de gestión"', () => {
     const notes = driver.getCapabilityNotes();
-    expect(notes.tr069AutoProvisioning).toMatch(/EPON/i);
+    expect(notes.tr069AutoProvisioning).toMatch(/OMCI/i);
+    expect(notes.tr069AutoProvisioning).toMatch(/VLAN de gestión/i);
   });
 
   it('devuelve ok:false con mensaje legible si el host OLT no es alcanzable', async () => {
@@ -1321,6 +1322,157 @@ describe('HiosoDriver', () => {
       );
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe('applyTr069Management / previewTr069Plan -- VLAN de gestión en un puerto LAN dedicado', () => {
+    const UPGRADE_STATE_4_PORTS =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:1  04:b0:e7:d3:09:a6 Up      6301   1  3  1    CtcNegDone     30     0H3M42S          V3R017C10S125    --';
+    const UPGRADE_STATE_1_PORT =
+      'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+      '=======================================================================================================================\n' +
+      '1/1:3  d0:5f:af:46:ec:76 Up      f501   1  0  0    CtcNegDone     30     0H3M42S          V3.2.8           --';
+    const CONFIG_PORT_1_OCCUPIED =
+      '! Onu 1/1:1 configuration\n' +
+      '   onu 1 vlan port 1 vlan-mode tag pvid 100\n';
+
+    const baseConfig = {
+      ponInterface: 'epon 1/1',
+      onuId: 1,
+      modelTypeName: 'onu-01g',
+      serialNumber: '04:b0:e7:d3:09:a6',
+      serviceVlan: 400,
+      managementMethod: 'TR069' as const,
+      operationMode: 'ROUTER' as const,
+      tr069Url: 'http://acs.sumtech.local:7547',
+      tr069Vlan: 444,
+      tr069AcsUsername: 'genieacs',
+    };
+
+    it('applyTr069Management() etiqueta el primer puerto LAN libre con la VLAN de gestión y responde ok:true con aviso de configuración manual', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_PORT_1_OCCUPIED);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(result.ok).toBe(true);
+      expect(result.warning).toContain('puerto LAN 2');
+      expect(result.warning).toContain('VLAN de gestión 444');
+      expect(result.warning).toContain('http://acs.sumtech.local:7547');
+      expect(executeCommand).toHaveBeenCalledWith('onu 1 vlan port 2 vlan-mode tag pvid 444');
+      expect(executeCommand).toHaveBeenCalledWith('write');
+      // Nunca toca el puerto 1 (ya ocupado por Internet).
+      expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 1 vlan-mode'));
+    });
+
+    it('applyTr069Management() responde ok:false si la ONU tiene un solo puerto LAN y ya está ocupado por Internet', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_1_PORT);
+        if (cmd === 'show onu config epon 1/1 3') return Promise.resolve('   onu 3 vlan port 1 vlan-mode tag pvid 100\n');
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        { ...baseConfig, onuId: 3, serialNumber: 'd0:5f:af:46:ec:76' },
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('1 puerto(s) LAN');
+      expect(result.error).toContain('no hay un puerto libre');
+      expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan-mode'));
+    });
+
+    it('applyTr069Management() responde ok:false si la MAC no aparece en el puerto ahora mismo', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') {
+          return Promise.resolve(
+            'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+              '=======================================================================================================================',
+          );
+        }
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('no aparece ahora mismo');
+    });
+
+    it('previewTr069Plan() arma el mismo comando sin ejecutarlo (ni siquiera "write")', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_PORT_1_OCCUPIED);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const commands = await driver.previewTr069Plan(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(commands).toEqual([
+        'configure terminal',
+        'interface epon 1/1',
+        'onu 1 vlan port 2 vlan-mode tag pvid 444',
+        'exit',
+        'exit',
+        'write',
+      ]);
+      expect(executeCommand).not.toHaveBeenCalledWith('write');
+      expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 2 vlan-mode'));
+    });
+
+    it('previewTr069Plan() devuelve [] (sin comandos) si no hay puerto libre', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_1_PORT);
+        if (cmd === 'show onu config epon 1/1 3') return Promise.resolve('   onu 3 vlan port 1 vlan-mode tag pvid 100\n');
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const commands = await driver.previewTr069Plan(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        { ...baseConfig, onuId: 3, serialNumber: 'd0:5f:af:46:ec:76' },
+      );
+
+      expect(commands).toEqual([]);
     });
   });
 });
