@@ -447,7 +447,7 @@ describe('HiosoDriver', () => {
     expect(result).toEqual([{ vlanId: 400, mode: 'TAG' }]);
   });
 
-  it('generateAuthorizationScript() produce la secuencia real confirmada: add onu <id> <mac> <type> + VLAN en los 4 puertos LAN', () => {
+  it('generateAuthorizationScript() produce la secuencia real confirmada: add onu <id> <mac> <type> + VLAN en los puertos LAN 1-3 de 4 (el 4to queda reservado para la VLAN de gestión TR-069)', () => {
     const commands = driver.generateAuthorizationScript({
       ponInterface: 'epon 1/1',
       onuId: 2,
@@ -465,7 +465,6 @@ describe('HiosoDriver', () => {
       'onu 2 vlan port 1 vlan-mode tag pvid 400',
       'onu 2 vlan port 2 vlan-mode tag pvid 400',
       'onu 2 vlan port 3 vlan-mode tag pvid 400',
-      'onu 2 vlan port 4 vlan-mode tag pvid 400',
       'exit',
       'exit',
       'write',
@@ -495,7 +494,7 @@ describe('HiosoDriver', () => {
     ]);
   });
 
-  it('generateAuthorizationScript() conserva el comportamiento previo (4 puertos) si ethPorts no viene o es inválido', () => {
+  it('generateAuthorizationScript() cae a 4 puertos detectados (mejor esfuerzo) si ethPorts no viene o es inválido, y reserva igual el último para gestión', () => {
     const commands = driver.generateAuthorizationScript({
       ponInterface: 'epon 1/1',
       onuId: 2,
@@ -511,7 +510,6 @@ describe('HiosoDriver', () => {
       'onu 2 vlan port 1 vlan-mode tag pvid 400',
       'onu 2 vlan port 2 vlan-mode tag pvid 400',
       'onu 2 vlan port 3 vlan-mode tag pvid 400',
-      'onu 2 vlan port 4 vlan-mode tag pvid 400',
     ]);
   });
 
@@ -536,7 +534,6 @@ describe('HiosoDriver', () => {
       'onu 2 vlan port 1 vlan-mode tag pvid 400',
       'onu 2 vlan port 2 vlan-mode tag pvid 400',
       'onu 2 vlan port 3 vlan-mode tag pvid 400',
-      'onu 2 vlan port 4 vlan-mode tag pvid 400',
       'exit',
       'exit',
       'write',
@@ -593,7 +590,9 @@ describe('HiosoDriver', () => {
     expect(result.ok).toBe(true);
     expect(result.assignedOnuId).toBeUndefined();
     expect(executeCommand).toHaveBeenCalledWith('add onu 2 04:b0:e7:aa:bb:cc onu-01g');
-    expect(executeCommand).toHaveBeenCalledWith('onu 2 vlan port 4 vlan-mode tag pvid 400');
+    expect(executeCommand).toHaveBeenCalledWith('onu 2 vlan port 3 vlan-mode tag pvid 400');
+    // Puerto 4 (Ge+Fe=4 detectados en vivo) queda reservado para la VLAN de gestión TR-069.
+    expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan port 4'));
   });
 
   it('authorizeOnu() responde ok:false con el mensaje del equipo si un comando falla a mitad de secuencia', async () => {

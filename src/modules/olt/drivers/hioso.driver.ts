@@ -922,9 +922,13 @@ export class HiosoDriver implements IOltDriver {
    *    que authorizeOnu(), vía parseOnuUpgradeStateRows) y lee Ge/Fe reales.
    * 2. Lee "show onu config epon <IF> <id>" para ver qué puertos YA tienen
    *    un "vlan port <n> vlan-mode ..." aplicado (ocupados por Internet).
-   * 3. Elige el primer puerto 1..(Ge+Fe) que no esté en esa lista.
-   * Sin puerto libre (equipo de 1 solo puerto, o todos ocupados), falla con
-   * un motivo explícito -- nunca inventa un puerto ni pisa el de Internet.
+   * 3. Elige el primer puerto 1..(Ge+Fe) que no esté en esa lista -- en el
+   *    caso normal es justo el último, que generateAuthorizationScript()
+   *    ya deja reservado sin usar a propósito (ver su comentario: este
+   *    hardware solo admite un pvid por puerto, no se puede apilar).
+   * Sin puerto libre (equipo de 1 solo puerto, o todos ocupados -- ej. una
+   * ONU autorizada antes de que existiera esta reserva), falla con un
+   * motivo explícito -- nunca inventa un puerto ni pisa el de Internet.
    */
   private async planManagementVlanPort(
     session: { executeCommand(cmd: string, timeoutMs?: number): Promise<string> },
@@ -1365,6 +1369,17 @@ export class HiosoDriver implements IOltDriver {
    * por authorizeOnu(), como el preview de OnuManagementService), se
    * conserva el comportamiento previo de 4 puertos como mejor esfuerzo.
    *
+   * De los puertos detectados, se etiqueta con la VLAN de Internet SOLO
+   * hasta `detectedPorts - 1` -- el último queda reservado, sin ninguna
+   * VLAN asignada todavía, para que `applyTr069Management()` pueda
+   * dedicarlo a la VLAN de gestión TR-069 más adelante. CONFIRMADO EN
+   * PRODUCCIÓN (2026-12-15): este hardware solo admite UN pvid por puerto
+   * -- reetiquetar un puerto ya ocupado PISA la VLAN anterior (no la
+   * apila), así que si authorizeOnu() usara los 4 puertos para Internet,
+   * jamás quedaría ninguno libre para gestión. Un equipo de 1 solo puerto
+   * no tiene nada que reservar (usa su único puerto para Internet,
+   * `applyTr069Management()` ya falla ahí con un mensaje explícito).
+   *
    * Si `config.upKbps`/`config.downKbps` vienen definidos (el usuario eligió
    * un perfil de velocidad), se agrega "onu <id> bandwidth <7 argumentos>",
    * gramática completa confirmada contra hardware real (ver
@@ -1395,8 +1410,9 @@ export class HiosoDriver implements IOltDriver {
       commands.push(bandwidthCmd);
     }
 
-    const lanPortCount =
+    const detectedPorts =
       Number.isInteger(config.ethPorts) && config.ethPorts! >= 1 ? Math.min(config.ethPorts!, 4) : 4;
+    const lanPortCount = detectedPorts > 1 ? detectedPorts - 1 : detectedPorts;
     for (let lanPort = 1; lanPort <= lanPortCount; lanPort++) {
       commands.push(`onu ${config.onuId} vlan port ${lanPort} vlan-mode tag pvid ${config.serviceVlan}`);
     }
