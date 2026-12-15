@@ -1138,6 +1138,109 @@ describe('OnuManagementService', () => {
       );
       expect(opticalSaturationFinding).toBeDefined();
     });
+
+    it('HiOSO: agrega un CRÍTICO específico de whitelist cuando el puerto exige "auth mode mac" y la MAC no está en ella', async () => {
+      const hiosoOnu = {
+        ...mockOnu,
+        serialNumber: '04:b0:e7:d3:09:a6',
+        onuIndex: 'epon 1/1:1',
+        ponInterface: { id: 'iface-1', name: 'epon 1/1' },
+        olt: { id: 'olt-hioso-1', vendor: 'HIOSO', ip: '10.0.0.1' },
+        serviceConfig: { serviceVlan: { vlanId: 100 } },
+      };
+      onuRepo.findOne.mockResolvedValue(hiosoOnu);
+
+      const hiosoDriverMock = {
+        getOnuDetailInfo: jest.fn().mockResolvedValue({
+          phaseState: 'LOS',
+          configState: 'MpcpDiscovery',
+          type: 'onu-01g',
+          raw: '1/1:1 04:b0:e7:d3:09:a6 Down ... MpcpDiscovery ...',
+        }),
+        getOnuRunningConfig: jest.fn().mockResolvedValue({ servicePorts: [], raw: '! Onu 1/1:1 configuration' }),
+        getOnuOpticalPower: jest.fn().mockResolvedValue({ raw: '! Onu 1 offline!' }),
+        getOnuMacTable: jest.fn().mockResolvedValue([]),
+        getOnuWhitelistStatus: jest.fn().mockResolvedValue({
+          authMode: 'mac',
+          whitelisted: false,
+          raw: '! Pon auth configuration\n  interface epon 1/1\n   auth mode mac\n',
+        }),
+      };
+      jest.spyOn<any, any>(service, 'resolveDriver').mockReturnValue(hiosoDriverMock);
+
+      const result = await service.getProvisioningAudit('onu-uuid-1');
+
+      expect(hiosoDriverMock.getOnuWhitelistStatus).toHaveBeenCalledWith(expect.anything(), 'epon 1/1', '04:b0:e7:d3:09:a6');
+      const whitelistFinding = result.findings.find((f) => f.message.includes('whitelist'));
+      expect(whitelistFinding).toBeDefined();
+      expect(whitelistFinding?.severity).toBe('CRITICAL');
+      expect(whitelistFinding?.fixAction).toBe('REAUTHORIZE');
+    });
+
+    it('HiOSO: NO agrega el finding de whitelist si la MAC ya está en ella (aunque siga Down por otro motivo)', async () => {
+      const hiosoOnu = {
+        ...mockOnu,
+        serialNumber: '04:b0:e7:d3:09:a6',
+        onuIndex: 'epon 1/1:1',
+        ponInterface: { id: 'iface-1', name: 'epon 1/1' },
+        olt: { id: 'olt-hioso-1', vendor: 'HIOSO', ip: '10.0.0.1' },
+        serviceConfig: { serviceVlan: { vlanId: 100 } },
+      };
+      onuRepo.findOne.mockResolvedValue(hiosoOnu);
+
+      const hiosoDriverMock = {
+        getOnuDetailInfo: jest.fn().mockResolvedValue({
+          phaseState: 'LOS',
+          configState: 'MpcpDiscovery',
+          type: 'onu-01g',
+          raw: '1/1:1 04:b0:e7:d3:09:a6 Down ... MpcpDiscovery ...',
+        }),
+        getOnuRunningConfig: jest.fn().mockResolvedValue({ servicePorts: [], raw: '! Onu 1/1:1 configuration' }),
+        getOnuOpticalPower: jest.fn().mockResolvedValue({ raw: '! Onu 1 offline!' }),
+        getOnuMacTable: jest.fn().mockResolvedValue([]),
+        getOnuWhitelistStatus: jest.fn().mockResolvedValue({ authMode: 'mac', whitelisted: true, raw: '' }),
+      };
+      jest.spyOn<any, any>(service, 'resolveDriver').mockReturnValue(hiosoDriverMock);
+
+      const result = await service.getProvisioningAudit('onu-uuid-1');
+
+      expect(result.findings.some((f) => f.message.includes('whitelist'))).toBe(false);
+    });
+
+    it('HiOSO: Status "Up" con CtcStatus "MpcpSla" (autenticación por whitelist) ya NO se marca como fallo de negociación OAM (falso positivo real, confirmado 2026-12-14)', async () => {
+      const hiosoOnu = {
+        ...mockOnu,
+        serialNumber: '04:b0:e7:d3:09:a6',
+        onuIndex: 'epon 1/1:1',
+        ponInterface: { id: 'iface-1', name: 'epon 1/1' },
+        olt: { id: 'olt-hioso-1', vendor: 'HIOSO', ip: '10.0.0.1' },
+        serviceConfig: { serviceVlan: { vlanId: 100 } },
+      };
+      onuRepo.findOne.mockResolvedValue(hiosoOnu);
+
+      const hiosoDriverMock = {
+        // configState ya resuelto por el driver (parseHiosoOnuDetailInfo):
+        // Status "Up" -> "success", sin importar el CtcStatus puntual.
+        getOnuDetailInfo: jest.fn().mockResolvedValue({
+          phaseState: 'working',
+          configState: 'success',
+          type: 'onu-01g',
+          raw: '1/1:1 04:b0:e7:d3:09:a6 Up ... MpcpSla ...',
+        }),
+        getOnuRunningConfig: jest.fn().mockResolvedValue({
+          servicePorts: [{ id: 1, vport: 1, userVlan: 100, vlan: 100 }],
+          raw: '! Onu 1/1:1 configuration\n   onu 1 vlan port 1 vlan-mode tag pvid 100',
+        }),
+        getOnuOpticalPower: jest.fn().mockResolvedValue({ rxDbm: -15, raw: 'RxPower: -15 dBm' }),
+        getOnuMacTable: jest.fn().mockResolvedValue([{ mac: 'aa:bb:cc:dd:ee:ff', vlan: 100 }]),
+        getOnuWhitelistStatus: jest.fn().mockResolvedValue({ authMode: 'mac', whitelisted: true, raw: '' }),
+      };
+      jest.spyOn<any, any>(service, 'resolveDriver').mockReturnValue(hiosoDriverMock);
+
+      const result = await service.getProvisioningAudit('onu-uuid-1');
+
+      expect(result.findings.some((f) => f.severity === 'CRITICAL')).toBe(false);
+    });
   });
 
   describe('resolveLiveManagementIp -- consulta en vivo a la OLT la IP que la ONU ya obtuvo (usada por OnuWebProxyService para abrir la GUI remota sin depender de GenieACS)', () => {

@@ -918,7 +918,7 @@ export class OnuManagementService {
 
     if (onu.olt.vendor === 'HIOSO') {
       const NOT_SUPPORTED = 'NOT_SUPPORTED';
-      const [detailInfoResult, runningConfigResult, opticalPowerResult, macTableResult] = await withOltTelnetLock(onu.olt.id, async () => {
+      const [detailInfoResult, runningConfigResult, opticalPowerResult, macTableResult, whitelistStatusResult] = await withOltTelnetLock(onu.olt.id, async () => {
         const settle = async <T>(fn: () => Promise<T>): Promise<PromiseSettledResult<T>> => {
           try { return { status: 'fulfilled', value: await fn() }; }
           catch (reason) { return { status: 'rejected', reason }; }
@@ -929,6 +929,10 @@ export class OnuManagementService {
           await settle(() => driver.getOnuRunningConfig ? driver.getOnuRunningConfig(connParams, onuTarget) : Promise.reject(new Error(NOT_SUPPORTED))),
           await settle(() => driver.getOnuOpticalPower(connParams, onuTarget)),
           await settle(() => driver.getOnuMacTable ? driver.getOnuMacTable(connParams, ponInterface, onuId) : Promise.reject(new Error(NOT_SUPPORTED))),
+          // Diagnóstico de whitelist (ver HiosoDriver.getOnuWhitelistStatus):
+          // solo existe en este driver, ningún equivalente GPON la necesita
+          // (su autenticación no depende de una whitelist por MAC).
+          await settle(() => driver.getOnuWhitelistStatus ? driver.getOnuWhitelistStatus(connParams, ponInterface, onu.serialNumber) : Promise.reject(new Error(NOT_SUPPORTED))),
         ] as const;
       });
 
@@ -936,6 +940,7 @@ export class OnuManagementService {
       const runningConfig = runningConfigResult.status === 'fulfilled' ? runningConfigResult.value : undefined;
       const opticalPower = opticalPowerResult.status === 'fulfilled' ? opticalPowerResult.value : undefined;
       const macTable = macTableResult.status === 'fulfilled' ? macTableResult.value : undefined;
+      const whitelistStatus = whitelistStatusResult.status === 'fulfilled' ? whitelistStatusResult.value : undefined;
 
       const findings: ProvisioningAuditFinding[] = [];
       const unsupported: string[] = [];
@@ -951,6 +956,23 @@ export class OnuManagementService {
             command: 'show onu upgrade-state',
             rawExcerpt: detailInfo.raw,
           });
+
+          // Diagnóstico específico de HiOSO: si el puerto exige "auth mode
+          // mac" y esta MAC no está en su whitelist, la causa más probable
+          // no es óptica -- nunca se autorizó (o la autorización no llegó a
+          // correr "whitelist add"). Distinto del finding de arriba: ese ya
+          // avisa "está Down", este agrega POR QUÉ y qué hacer.
+          if (whitelistStatus?.authMode === 'mac' && whitelistStatus.whitelisted === false) {
+            findings.push({
+              severity: 'CRITICAL',
+              message:
+                `El puerto de esta ONU exige autenticación por whitelist ("auth mode mac") y la MAC ${onu.serialNumber} ` +
+                'no figura en ella -- por eso nunca completa el enlace. Reautoriza la ONU para agregarla a la whitelist.',
+              command: 'show running-config',
+              rawExcerpt: whitelistStatus.raw,
+              fixAction: 'REAUTHORIZE',
+            });
+          }
         }
 
         if (detailInfo.configState && detailInfo.configState.toLowerCase() !== 'success') {

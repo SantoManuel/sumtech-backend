@@ -798,6 +798,20 @@ export interface IOltDriver {
    */
   getOnuMacTable?(params: OltConnectionParams, ponInterface: string, onuId: number): Promise<Array<{ mac: string; vlan: number }>>;
   /**
+   * Específico de HiOSO (EPON, "auth mode mac"/whitelist por puerto -- ver
+   * HiosoDriver.parsePortAuthMode): diagnostica por qué una ONU sigue Down
+   * cuando su puerto exige whitelist. Si el puerto NO está en "auth mode
+   * mac", `whitelisted` queda `undefined` (la pregunta no aplica). Si lo
+   * está, confirma si la MAC indicada realmente figura en la whitelist de
+   * ESE puerto -- ausente en todos los demás drivers, no hay equivalente
+   * GPON (su autenticación no depende de una whitelist por MAC).
+   */
+  getOnuWhitelistStatus?(
+    params: OltConnectionParams,
+    ponInterface: string,
+    mac: string,
+  ): Promise<{ authMode: 'mac' | 'other'; whitelisted?: boolean; raw: string }>;
+  /**
    * Opción A de recuperación cuando ninguna IP se obtiene pese a que el
    * cableado OMCI (flow/switchport-bind/veip) ya existe -- re-aplica
    * "wan-ip" directamente sobre la ONU, SIN tocar el resto del cableado.

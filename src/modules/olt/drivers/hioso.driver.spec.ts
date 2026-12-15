@@ -1280,6 +1280,83 @@ describe('HiosoDriver', () => {
       expect(result.configState).toBe('--');
       expect(result.adminState).toBe('DOWN');
     });
+
+    it('configState: "success" cuando Status es "Up" aunque CtcStatus sea "MpcpSla" (ONU autenticada por whitelist, no por add onu) -- falso positivo real confirmado en producción 2026-12-14', async () => {
+      const upgradeStateOut =
+        'OnuId  MacAddress        Status  ChipId Ge Fe Pots CtcStatus      CtcVer Uptime           Firmware         UpgradeState\n' +
+        '=======================================================================================================================\n' +
+        '1/1:1  04:b0:e7:d3:09:a6 Up      6301   1  3  1    MpcpSla        30     1H6M48S          V3R017C10S125    --';
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand: jest.fn().mockResolvedValue(upgradeStateOut),
+        close: jest.fn(),
+      });
+
+      const result = await driver.getOnuDetailInfo(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        'epon 1/1',
+        1,
+      );
+
+      expect(result.phaseState).toBe('working');
+      expect(result.configState).toBe('success');
+    });
+  });
+
+  describe('getOnuWhitelistStatus', () => {
+    it('devuelve authMode "other" (sin "whitelisted") para un puerto sin "auth mode mac"', async () => {
+      const runningConfigOut = fixture('show_running-config.txt');
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand: jest.fn().mockResolvedValue(runningConfigOut),
+        close: jest.fn(),
+      });
+
+      const result = await driver.getOnuWhitelistStatus(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        'epon 1/1',
+        '04:b0:e7:d3:09:a6',
+      );
+
+      expect(result.authMode).toBe('other');
+      expect(result.whitelisted).toBeUndefined();
+    });
+
+    it('devuelve whitelisted:true cuando el puerto está en "auth mode mac" y la MAC figura en la whitelist', async () => {
+      const runningConfigOut = fixture('show_running-config_auth_mode_mac.txt');
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand: jest.fn().mockResolvedValue(runningConfigOut),
+        close: jest.fn(),
+      });
+
+      const result = await driver.getOnuWhitelistStatus(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        'epon 1/1',
+        '04:b0:e7:d3:09:a6',
+      );
+
+      expect(result.authMode).toBe('mac');
+      expect(result.whitelisted).toBe(true);
+    });
+
+    it('devuelve whitelisted:false cuando el puerto está en "auth mode mac" pero la MAC NO figura en la whitelist', async () => {
+      const runningConfigOut = fixture('show_running-config_auth_mode_mac.txt');
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand: jest.fn().mockResolvedValue(runningConfigOut),
+        close: jest.fn(),
+      });
+
+      const result = await driver.getOnuWhitelistStatus(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        'epon 1/1',
+        'aa:bb:cc:dd:ee:ff',
+      );
+
+      expect(result.authMode).toBe('mac');
+      expect(result.whitelisted).toBe(false);
+    });
   });
 
   describe('getOnuMacTable', () => {

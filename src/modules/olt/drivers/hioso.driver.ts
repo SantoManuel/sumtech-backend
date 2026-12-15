@@ -760,29 +760,78 @@ export class HiosoDriver implements IOltDriver {
   }
 
   /**
-   * Lee "show running-config", sección "! Pon auth configuration", y
-   * determina si el puerto PON indicado tiene "auth mode mac" activo
-   * (confirmado en producción con epon 1/1; epon 1/2-1/4 en el mismo
-   * equipo no tenían esa línea -- el modo se configura por puerto, nunca
-   * asumir uno solo para toda la OLT). Reutiliza el mismo patrón de
-   * getVlanConfigForInterface(): la sección reaparece con un bloque
-   * "interface epon <slot>/<port>" por puerto, pero acá hay que acotar
-   * primero a la sección "Pon auth configuration" porque el mismo
-   * encabezado "interface epon <slot>/<port>" también aparece repetido en
-   * "White list configuration" / "Black list configuration".
+   * Extrae, de "show running-config", el bloque "interface epon <slot>/<port>"
+   * correspondiente a `ponInterface` DENTRO de una sección concreta (ej.
+   * "! Pon auth configuration", "! White list configuration") -- el mismo
+   * encabezado "interface epon <slot>/<port>" se repite en varias secciones
+   * (Pon auth / White list / Black list / Epon interface onu configuration),
+   * así que hay que acotar primero a la sección correcta antes de buscar el
+   * puerto, o se mezclarían bloques de secciones distintas.
    */
-  private parsePortAuthMode(output: string, ponInterface: string): 'mac' | 'other' {
+  private extractPortBlockFromSection(output: string, sectionHeader: string, ponInterface: string): string | null {
     const target = ponInterface.trim().toLowerCase();
-    const sectionMatch = output.match(/!\s*Pon auth configuration[ \t]*\r?\n([\s\S]*?)\r?\n!\s/i);
+    const sectionRegex = new RegExp(`!\\s*${sectionHeader}[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n!\\s`, 'i');
+    const sectionMatch = output.match(sectionRegex);
     if (!sectionMatch) {
-      return 'other';
+      return null;
     }
     const blocks = sectionMatch[1].split(/^\s*interface /im).slice(1);
     const block = blocks.find((b) => b.split('\n')[0].trim().toLowerCase() === target);
+    return block ?? null;
+  }
+
+  /**
+   * Determina si el puerto PON indicado tiene "auth mode mac" activo
+   * (confirmado en producción con epon 1/1; epon 1/2-1/4 en el mismo
+   * equipo no tenían esa línea -- el modo se configura por puerto, nunca
+   * asumir uno solo para toda la OLT).
+   */
+  private parsePortAuthMode(output: string, ponInterface: string): 'mac' | 'other' {
+    const block = this.extractPortBlockFromSection(output, 'Pon auth configuration', ponInterface);
     if (!block) {
       return 'other';
     }
     return /^\s*auth mode mac\s*$/im.test(block) ? 'mac' : 'other';
+  }
+
+  /** Confirma si `mac` figura en la whitelist ("whitelist add <mac>") del puerto indicado. */
+  private isMacWhitelistedOnPort(output: string, ponInterface: string, mac: string): boolean {
+    const block = this.extractPortBlockFromSection(output, 'White list configuration', ponInterface);
+    if (!block) {
+      return false;
+    }
+    const normalizedMac = mac.trim().toLowerCase();
+    return block.split('\n').some((line) => {
+      const match = line.trim().match(/^whitelist add\s+([0-9a-f:]+)/i);
+      return !!match && match[1].toLowerCase() === normalizedMac;
+    });
+  }
+
+  /**
+   * Diagnóstico para la Auditoría de Aprovisionamiento: si el puerto de esta
+   * ONU exige "auth mode mac" (whitelist), confirma si la MAC realmente está
+   * en esa whitelist -- distingue "nunca se autorizó" (MAC ausente, hay que
+   * reautorizar) de otras causas de que la ONU siga Down. Si el puerto NO
+   * está en "auth mode mac", `whitelisted` queda `undefined` (la pregunta no
+   * aplica, ver `IOltDriver.getOnuWhitelistStatus`).
+   */
+  async getOnuWhitelistStatus(
+    params: OltConnectionParams,
+    ponInterface: string,
+    mac: string,
+  ): Promise<{ authMode: 'mac' | 'other'; whitelisted?: boolean; raw: string }> {
+    const session = this.createSession(params);
+    try {
+      await session.connectAndLogin();
+      const raw = await session.executeCommand('show running-config');
+      const authMode = this.parsePortAuthMode(raw, ponInterface);
+      if (authMode !== 'mac') {
+        return { authMode, raw };
+      }
+      return { authMode, whitelisted: this.isMacWhitelistedOnPort(raw, ponInterface, mac), raw };
+    } finally {
+      session.close();
+    }
   }
 
   /**
@@ -1209,13 +1258,24 @@ export class HiosoDriver implements IOltDriver {
         const status = tokens[2] || 'Down';
         const isUp = /^up$/i.test(status);
         const ctcStatus = tokens[7] || '--';
-        const isCtcDone = /^CtcNegDone$/i.test(ctcStatus);
         const uptime = tokens[9] && tokens[9] !== '--' ? tokens[9] : undefined;
 
         return {
           type: 'onu-01g',
           phaseState: isUp ? 'working' : 'LOS',
-          configState: isCtcDone ? 'success' : ctcStatus,
+          // CONFIRMADO EN PRODUCCIÓN (semana del 2026-12-14): "CtcNegDone" es
+          // específico del flujo "add onu" (puerto en modo abierto) -- una
+          // ONU autenticada por whitelist (puerto en "auth mode mac") puede
+          // quedar sana y pasando tráfico real (Status "Up", horas de
+          // uptime) en otro CtcStatus (ej. "MpcpSla") y NUNCA llegar a
+          // "CtcNegDone". Exigir ese valor exacto marcaba como CRÍTICO en la
+          // Auditoría a toda ONU sana autenticada por whitelist -- un falso
+          // positivo generalizado desde que se implementó ese modo de
+          // autenticación. "Status: Up" ya es la señal real de "está en
+          // línea" (mismo criterio que usa authorizeOnu()/waitForOnuUp());
+          // el CtcStatus puntual solo aporta contexto cuando Status NO es
+          // Up, caso que de todas formas ya cubre el finding de phaseState.
+          configState: isUp ? 'success' : ctcStatus,
           onlineDuration: uptime,
           adminState: isUp ? 'UP' : 'DOWN',
           raw,
