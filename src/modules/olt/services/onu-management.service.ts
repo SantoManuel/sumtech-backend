@@ -1810,7 +1810,16 @@ export class OnuManagementService {
       );
     }
 
-    if (typeof driver.generateTr069ProfileScript !== 'function') {
+    // Acepta CUALQUIERA de los dos mecanismos de previsualización -- la
+    // lógica de abajo ya prefiere previewTr069Plan (lectura en vivo) sobre
+    // generateTr069ProfileScript (template estático) cuando ambos existen,
+    // pero este guard solo miraba el segundo. Bug real confirmado
+    // (2026-12-15): HiosoDriver implementa SOLO previewTr069Plan (no
+    // necesita un template estático, su previsualización ya depende de leer
+    // el puerto libre en vivo) y este guard cortaba antes de llegar a
+    // usarlo -- nunca se había notado porque ZTE, el único otro driver con
+    // previewTr069Plan, también implementa generateTr069ProfileScript.
+    if (typeof driver.generateTr069ProfileScript !== 'function' && typeof driver.previewTr069Plan !== 'function') {
       throw new BadRequestException(`[${onu.olt.vendor}] esta previsualización todavía no está implementada para este fabricante.`);
     }
 

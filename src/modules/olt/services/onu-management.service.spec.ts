@@ -1992,7 +1992,7 @@ describe('OnuManagementService', () => {
       expect(deviceOperationLogger.logEvent).not.toHaveBeenCalled();
     });
 
-    it('lanza BadRequestException si el driver no implementa generateTr069ProfileScript (fabricante sin soporte)', async () => {
+    it('lanza BadRequestException si el driver no implementa NI generateTr069ProfileScript NI previewTr069Plan (fabricante sin soporte)', async () => {
       onuRepo.findOne.mockResolvedValue(mockOnu);
       configRepo.findOneBy.mockResolvedValue({ ...mockConfig });
       delete (zteDriver as any).generateTr069ProfileScript;
@@ -2000,6 +2000,19 @@ describe('OnuManagementService', () => {
       await expect(
         service.previewTr069ProfileScript('onu-uuid-1', { tr069NetworkId: 'tr069-1' }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('usa previewTr069Plan() cuando el driver NO implementa generateTr069ProfileScript -- bug real confirmado (2026-12-15, HiosoDriver): el guard viejo solo miraba generateTr069ProfileScript y cortaba antes de llegar a usar previewTr069Plan', async () => {
+      onuRepo.findOne.mockResolvedValue(mockOnu);
+      configRepo.findOneBy.mockResolvedValue({ ...mockConfig });
+      delete (zteDriver as any).generateTr069ProfileScript;
+      (zteDriver as any).previewTr069Plan = jest.fn().mockResolvedValue(['onu 1 vlan port 2 vlan-mode tag pvid 444']);
+
+      const preview = await service.previewTr069ProfileScript('onu-uuid-1', { tr069NetworkId: 'tr069-1' });
+
+      expect((zteDriver as any).previewTr069Plan).toHaveBeenCalled();
+      expect(preview.commands).toEqual(['onu 1 vlan port 2 vlan-mode tag pvid 444']);
+      expect(preview.previewKind).toBe('observed_diff');
     });
   });
 
