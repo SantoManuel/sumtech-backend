@@ -1635,6 +1635,64 @@ describe('HiosoDriver', () => {
       ]);
       expect(executeCommand).not.toHaveBeenCalledWith('write');
     });
+
+    // Reproduce el bug real reportado (2026-12-15): tras una reasignación
+    // exitosa (puerto 1 pasó de VLAN 100 a VLAN 444), CUALQUIER intento
+    // posterior (previsualizar o reaplicar) volvía a fallar con "no hay
+    // puerto libre" -- el puerto ya reasignado se contaba como "ocupado"
+    // igual que los de Internet, sin reconocer que ya tenía la VLAN de
+    // gestión correcta.
+    const CONFIG_PORT_1_ALREADY_MANAGEMENT =
+      '! Onu 1/1:1 configuration\n' +
+      '   onu 1 vlan port 1 vlan-mode tag pvid 444\n' +
+      '   onu 1 vlan port 2 vlan-mode tag pvid 100\n' +
+      '   onu 1 vlan port 3 vlan-mode tag pvid 100\n' +
+      '   onu 1 vlan port 4 vlan-mode tag pvid 100\n';
+
+    it('applyTr069Management() responde ok:true SIN volver a tocar la OLT si la VLAN de gestión ya está aplicada en algún puerto (bug real confirmado 2026-12-15)', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_PORT_1_ALREADY_MANAGEMENT);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(result.ok).toBe(true);
+      expect(result.warning).toContain('puerto LAN 1');
+      expect(result.warning).toContain('ya tenía la VLAN de gestión');
+      expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan-mode'));
+      expect(executeCommand).not.toHaveBeenCalledWith('configure terminal');
+      expect(executeCommand).not.toHaveBeenCalledWith('write');
+    });
+
+    it('previewTr069Plan() devuelve [] si la VLAN de gestión ya está aplicada (nada que enviar)', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_PORT_1_ALREADY_MANAGEMENT);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const commands = await driver.previewTr069Plan(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(commands).toEqual([]);
+    });
   });
 });
 

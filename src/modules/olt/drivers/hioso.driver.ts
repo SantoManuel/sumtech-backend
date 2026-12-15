@@ -869,14 +869,18 @@ export class HiosoDriver implements IOltDriver {
         return { ok: false, error: plan.error };
       }
 
-      await session.executeCommand('configure terminal');
-      await session.executeCommand(`interface epon ${plan.slotPort}`);
-      await session.executeCommand(`onu ${config.onuId} vlan port ${plan.freePort} vlan-mode tag pvid ${config.tr069Vlan}`);
-      await session.executeCommand('exit');
-      await session.executeCommand('exit');
-      await session.executeCommand('write');
+      if (!plan.alreadyApplied) {
+        await session.executeCommand('configure terminal');
+        await session.executeCommand(`interface epon ${plan.slotPort}`);
+        await session.executeCommand(`onu ${config.onuId} vlan port ${plan.freePort} vlan-mode tag pvid ${config.tr069Vlan}`);
+        await session.executeCommand('exit');
+        await session.executeCommand('exit');
+        await session.executeCommand('write');
+      }
 
-      const portWarning = plan.reassigned
+      const portWarning = plan.alreadyApplied
+        ? `El puerto LAN ${plan.freePort} de esta ONU ya tenía la VLAN de gestión ${config.tr069Vlan} aplicada -- no se volvió a tocar la OLT.`
+        : plan.reassigned
         ? `La OLT REASIGNÓ el puerto LAN ${plan.freePort} de esta ONU (antes con VLAN de Internet) a la VLAN de gestión ${config.tr069Vlan} -- ` +
           `cualquier dispositivo conectado a ese puerto físico perdió Internet.`
         : `La OLT etiquetó el puerto LAN ${plan.freePort} de esta ONU con la VLAN de gestión ${config.tr069Vlan}.`;
@@ -906,7 +910,7 @@ export class HiosoDriver implements IOltDriver {
     try {
       await session.connectAndLogin();
       const plan = await this.planManagementVlanPort(session, config);
-      if (!plan.ok) {
+      if (!plan.ok || plan.alreadyApplied) {
         return [];
       }
       return [
@@ -948,7 +952,7 @@ export class HiosoDriver implements IOltDriver {
     session: { executeCommand(cmd: string, timeoutMs?: number): Promise<string> },
     config: AuthorizeOnuParams,
   ): Promise<
-    | { ok: true; slotPort: string; freePort: number; reassigned: boolean }
+    | { ok: true; slotPort: string; freePort: number; reassigned: boolean; alreadyApplied: boolean }
     | { ok: false; error: string }
   > {
     const slotPort = this.toBareSlotPort(config.ponInterface);
@@ -965,17 +969,30 @@ export class HiosoDriver implements IOltDriver {
     const totalPorts = liveRow.ge + liveRow.fe;
 
     const configOutput = await session.executeCommand(`show onu config epon ${slotPort} ${config.onuId}`);
-    const occupiedPorts = new Set(
-      Array.from(configOutput.matchAll(/onu\s+\d+\s+vlan\s+port\s+(\d+)\s+vlan-mode/gi)).map((m) => parseInt(m[1], 10)),
-    );
+    // Se parsean pares puerto/VLAN (no solo el número de puerto): si una
+    // llamada anterior YA reasignó/etiquetó un puerto con esta misma VLAN de
+    // gestión, ese puerto queda indistinguible de "ocupado por Internet" si
+    // solo miráramos el número de puerto -- esto causaba que CUALQUIER
+    // intento posterior (previsualizar o reaplicar) volviera a fallar con
+    // "no hay puerto libre" aunque la VLAN de gestión ya estuviera aplicada
+    // (bug real confirmado 2026-12-15, tras una reasignación exitosa).
+    const portVlanPairs = Array.from(
+      configOutput.matchAll(/onu\s+\d+\s+vlan\s+port\s+(\d+)\s+vlan-mode\s+\w+\s+pvid\s+(\d+)/gi),
+    ).map((m) => ({ port: parseInt(m[1], 10), vlan: parseInt(m[2], 10) }));
 
+    const alreadyAppliedPort = portVlanPairs.find((p) => p.vlan === config.tr069Vlan);
+    if (alreadyAppliedPort) {
+      return { ok: true, slotPort, freePort: alreadyAppliedPort.port, reassigned: false, alreadyApplied: true };
+    }
+
+    const occupiedPorts = new Set(portVlanPairs.map((p) => p.port));
     const freePort = Array.from({ length: totalPorts }, (_, i) => i + 1).find((p) => !occupiedPorts.has(p));
     if (freePort) {
-      return { ok: true, slotPort, freePort, reassigned: false };
+      return { ok: true, slotPort, freePort, reassigned: false, alreadyApplied: false };
     }
 
     if (config.allowTr069PortReassignment && totalPorts >= 1) {
-      return { ok: true, slotPort, freePort: totalPorts, reassigned: true };
+      return { ok: true, slotPort, freePort: totalPorts, reassigned: true, alreadyApplied: false };
     }
 
     return {
