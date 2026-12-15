@@ -1550,6 +1550,91 @@ describe('HiosoDriver', () => {
 
       expect(commands).toEqual([]);
     });
+
+    // Fixture de una ONU de 4 puertos con los 4 YA ocupados por Internet --
+    // caso real de una ONU autorizada ANTES de que existiera la reserva
+    // automática del último puerto (ver generateAuthorizationScript()).
+    const CONFIG_ALL_4_PORTS_OCCUPIED =
+      '! Onu 1/1:1 configuration\n' +
+      '   onu 1 vlan port 1 vlan-mode tag pvid 100\n' +
+      '   onu 1 vlan port 2 vlan-mode tag pvid 100\n' +
+      '   onu 1 vlan port 3 vlan-mode tag pvid 100\n' +
+      '   onu 1 vlan port 4 vlan-mode tag pvid 100\n';
+
+    it('applyTr069Management() SIGUE fallando con los 4 puertos ocupados si el operador NO confirmó la reasignación (allowTr069PortReassignment ausente)', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_ALL_4_PORTS_OCCUPIED);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        baseConfig,
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('no hay un puerto libre');
+      expect(executeCommand).not.toHaveBeenCalledWith(expect.stringContaining('vlan-mode'));
+    });
+
+    it('applyTr069Management() REASIGNA el último puerto (ya con Internet) cuando el operador confirmó allowTr069PortReassignment -- avisa qué puerto perdió Internet', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_ALL_4_PORTS_OCCUPIED);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.applyTr069Management(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        { ...baseConfig, allowTr069PortReassignment: true },
+      );
+
+      expect(result.ok).toBe(true);
+      expect(result.warning).toContain('REASIGNÓ');
+      expect(result.warning).toContain('puerto LAN 4');
+      expect(result.warning).toContain('perdió Internet');
+      expect(executeCommand).toHaveBeenCalledWith('onu 1 vlan port 4 vlan-mode tag pvid 444');
+      expect(executeCommand).toHaveBeenCalledWith('write');
+    });
+
+    it('previewTr069Plan() muestra el comando de reasignación cuando allowTr069PortReassignment viene en true, sin ejecutarlo', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => {
+        if (cmd === 'show onu upgrade-state epon 1/1') return Promise.resolve(UPGRADE_STATE_4_PORTS);
+        if (cmd === 'show onu config epon 1/1 1') return Promise.resolve(CONFIG_ALL_4_PORTS_OCCUPIED);
+        return Promise.resolve('');
+      });
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const commands = await driver.previewTr069Plan(
+        { host: '172.16.100.5', port: 2324, username: 'admin', password: 'admin' },
+        { ...baseConfig, allowTr069PortReassignment: true },
+      );
+
+      expect(commands).toEqual([
+        'configure terminal',
+        'interface epon 1/1',
+        'onu 1 vlan port 4 vlan-mode tag pvid 444',
+        'exit',
+        'exit',
+        'write',
+      ]);
+      expect(executeCommand).not.toHaveBeenCalledWith('write');
+    });
   });
 });
 

@@ -843,17 +843,19 @@ export class HiosoDriver implements IOltDriver {
    * ACS es que el tráfico de gestión tenga por dónde salir -- exactamente lo
    * mismo que ya resuelve `authorizeOnu()` para Internet, con el mismo
    * comando confirmado ("onu <id> vlan port <n> vlan-mode tag pvid <vlan>"),
-   * aplicado a un puerto LAN DISTINTO del que ya usa Internet (ver nota de
-   * `findFreeLanPortForManagementVlan`: un puerto solo admite un pvid a la
-   * vez, no se puede apilar una segunda VLAN sobre el mismo puerto sin
-   * evidencia de que ese comando lo permita).
+   * aplicado a un puerto LAN DISTINTO del que ya usa Internet (ver
+   * `planManagementVlanPort`: CONFIRMADO EN VIVO 2026-12-15 que un puerto
+   * solo admite un pvid a la vez -- reetiquetarlo PISA la VLAN anterior,
+   * no la apila).
    *
    * Devuelve `{ok: true, warning: ...}` (nunca `{ok:false}`) cuando sí
    * etiqueta un puerto -- la configuración OMCI del ACS en sí sigue
    * pendiente de un paso manual en la GUI del propio ONU, pero la VLAN de
    * gestión ya quedó lista en la OLT. `{ok:false}` solo si la MAC no
    * aparece en el puerto ahora mismo, o si no queda ningún puerto LAN libre
-   * para dedicar a gestión (equipo de 1 solo puerto, o todos ya ocupados).
+   * para dedicar a gestión Y el operador no confirmó explícitamente
+   * reasignar uno ya ocupado (`config.allowTr069PortReassignment`, ver
+   * `planManagementVlanPort`).
    */
   async applyTr069Management(
     params: OltConnectionParams,
@@ -874,12 +876,16 @@ export class HiosoDriver implements IOltDriver {
       await session.executeCommand('exit');
       await session.executeCommand('write');
 
+      const portWarning = plan.reassigned
+        ? `La OLT REASIGNÓ el puerto LAN ${plan.freePort} de esta ONU (antes con VLAN de Internet) a la VLAN de gestión ${config.tr069Vlan} -- ` +
+          `cualquier dispositivo conectado a ese puerto físico perdió Internet.`
+        : `La OLT etiquetó el puerto LAN ${plan.freePort} de esta ONU con la VLAN de gestión ${config.tr069Vlan}.`;
+
       return {
         ok: true,
         warning:
-          `La OLT etiquetó el puerto LAN ${plan.freePort} de esta ONU con la VLAN de gestión ${config.tr069Vlan}, ` +
-          `pero este hardware no tiene forma de apuntar la ONU al ACS por OMCI. Conectá el equipo de gestión a ese ` +
-          `puerto y configurá manualmente en la GUI del propio ONU: Servidor ACS ${config.tr069Url}` +
+          `${portWarning} Este hardware no tiene forma de apuntar la ONU al ACS por OMCI -- conectá el equipo de ` +
+          `gestión a ese puerto y configurá manualmente en la GUI del propio ONU: Servidor ACS ${config.tr069Url}` +
           `${config.tr069AcsUsername ? `, usuario ACS "${config.tr069AcsUsername}"` : ''}` +
           `, en la VLAN ${config.tr069Vlan}.`,
       };
@@ -926,14 +932,25 @@ export class HiosoDriver implements IOltDriver {
    *    caso normal es justo el último, que generateAuthorizationScript()
    *    ya deja reservado sin usar a propósito (ver su comentario: este
    *    hardware solo admite un pvid por puerto, no se puede apilar).
-   * Sin puerto libre (equipo de 1 solo puerto, o todos ocupados -- ej. una
-   * ONU autorizada antes de que existiera esta reserva), falla con un
-   * motivo explícito -- nunca inventa un puerto ni pisa el de Internet.
+   *
+   * Sin puerto libre (ej. una ONU autorizada ANTES de que existiera la
+   * reserva automática, con los 4 puertos ya ocupados): si
+   * `config.allowTr069PortReassignment` viene en `true` -- confirmación
+   * explícita del operador, ver ApplyTr069ProfileModal -- se REASIGNA el
+   * último puerto (el de mayor número) aunque ya tenga la VLAN de
+   * Internet. CONFIRMADO EN VIVO (2026-12-15): reetiquetar un puerto ya
+   * ocupado PISA la VLAN anterior, no la apila -- el puerto reasignado
+   * deja de dar Internet a lo que esté conectado ahí, por eso esto nunca
+   * ocurre sin el flag explícito. Sin el flag, sigue fallando con el
+   * mismo mensaje explícito de siempre -- nunca pisa nada en silencio.
    */
   private async planManagementVlanPort(
     session: { executeCommand(cmd: string, timeoutMs?: number): Promise<string> },
     config: AuthorizeOnuParams,
-  ): Promise<{ ok: true; slotPort: string; freePort: number } | { ok: false; error: string }> {
+  ): Promise<
+    | { ok: true; slotPort: string; freePort: number; reassigned: boolean }
+    | { ok: false; error: string }
+  > {
     const slotPort = this.toBareSlotPort(config.ponInterface);
     const mac = config.serialNumber.toLowerCase();
 
@@ -953,16 +970,20 @@ export class HiosoDriver implements IOltDriver {
     );
 
     const freePort = Array.from({ length: totalPorts }, (_, i) => i + 1).find((p) => !occupiedPorts.has(p));
-    if (!freePort) {
-      return {
-        ok: false,
-        error:
-          `Esta ONU tiene ${totalPorts} puerto(s) LAN, todos ya asignados a Internet -- no hay un puerto libre ` +
-          `para dedicar a la VLAN de gestión.`,
-      };
+    if (freePort) {
+      return { ok: true, slotPort, freePort, reassigned: false };
     }
 
-    return { ok: true, slotPort, freePort };
+    if (config.allowTr069PortReassignment && totalPorts >= 1) {
+      return { ok: true, slotPort, freePort: totalPorts, reassigned: true };
+    }
+
+    return {
+      ok: false,
+      error:
+        `Esta ONU tiene ${totalPorts} puerto(s) LAN, todos ya asignados a Internet -- no hay un puerto libre ` +
+        `para dedicar a la VLAN de gestión.`,
+    };
   }
 
   /**

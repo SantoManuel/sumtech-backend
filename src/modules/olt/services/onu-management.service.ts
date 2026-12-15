@@ -1777,7 +1777,7 @@ export class OnuManagementService {
    * vacío) para que la previsualización nunca muestre un script que la
    * ejecución real rechazaría de entrada.
    */
-  async previewTr069ProfileScript(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string }) {
+  async previewTr069ProfileScript(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string; allowTr069PortReassignment?: boolean }) {
     const onu = await this.findById(id);
     const driver = this.resolveDriver(onu.olt);
 
@@ -1836,7 +1836,7 @@ export class OnuManagementService {
     };
   }
 
-  async applyTr069Profile(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string }, actorUserId?: string) {
+  async applyTr069Profile(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string; allowTr069PortReassignment?: boolean }, actorUserId?: string) {
     return this.wanProvisioning.withMutation(id, () => this.performApplyTr069Profile(id, dto, actorUserId));
   }
 
@@ -1900,7 +1900,7 @@ export class OnuManagementService {
     return config?.tr069Network?.cidr || onu.serviceConfig?.tr069Network?.cidr || '';
   }
 
-  private async performApplyTr069Profile(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string }, actorUserId?: string) {
+  private async performApplyTr069Profile(id: string, dto: { tr069NetworkId: string; tr069AcsUsername?: string; tr069AcsPassword?: string; allowTr069PortReassignment?: boolean }, actorUserId?: string) {
     const onu = await this.findById(id);
     const olt = onu.olt;
     const driver = this.resolveDriver(olt);
@@ -3203,6 +3203,7 @@ export class OnuManagementService {
       tr069Vlan,
       tr069AcsUsername,
       tr069AcsPassword,
+      allowTr069PortReassignment: Boolean(dto.allowTr069PortReassignment),
       explicitOnuId,
       autoAllocateOnuId,
     };

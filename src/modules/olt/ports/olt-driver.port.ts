@@ -242,6 +242,16 @@ export interface AuthorizeOnuParams {
    * cláusula "validate" por completo (mismo comportamiento de antes). */
   tr069AcsUsername?: string;
   tr069AcsPassword?: string;
+  /**
+   * Confirmación explícita del operador (ver ApplyTr069ProfileModal /
+   * Tr069OperationDto): permite reasignar un puerto LAN YA ocupado por
+   * Internet a la VLAN de gestión cuando no queda ninguno libre. Solo lo
+   * usa HiosoDriver (planManagementVlanPort) -- el resto de los
+   * fabricantes no necesita dedicar un puerto físico para esto (su canal
+   * de gestión TR-069 es OMCI, no un puerto LAN tageado), así que lo
+   * ignoran sin más.
+   */
+  allowTr069PortReassignment?: boolean;
   /** Habilita la verificación post-aprovisionamiento de IP-Host y aprendizaje de MACs en la OLT */
   verifyPostProvisioning?: boolean;
   /** Si true o por defecto en UNCONFIGURED, permite auto-asignar el menor ID libre si el ID indicado está ocupado */
