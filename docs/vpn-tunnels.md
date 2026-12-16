@@ -4,7 +4,7 @@ La vista `/dashboard/red/tuneles` administra WireGuard y SSTP. Se integra con la
 
 ## Despliegue
 
-1. Desplegar `sumtech-wg-agent` actualizado en el host VPN. El agente amplía la API WireGuard existente; sus rutas antiguas `/peers` siguen disponibles.
+1. Desplegar `sumtech-wg-agent` actualizado: push a GitHub (`SantoManuel/sumtech-wg-agent`, rama `main`), Coolify redeploya el recurso Docker Compose en el host VPN (desde 2026-12-16; antes se editaba el servidor a mano vía tarball/SSH, sin control de versiones — ver el README del repo). El agente amplía la API WireGuard existente; sus rutas antiguas `/peers` siguen disponibles.
 2. Configurar en el backend, **solo en runtime**, `VPN_AGENT_URL` y `VPN_AGENT_TOKEN`. Nunca usar variables `NEXT_PUBLIC_*` para el token. Las variables `WIREGUARD_AGENT_URL/TOKEN` se admiten como fallback para instalaciones existentes.
 3. Desplegar el backend. El entrypoint habitual ejecuta automáticamente la migración de plataforma `005_vpn_tunnels.sql`. No hay migración de tenant ni es necesario activar sincronización de esquema.
 4. Desplegar el frontend y entrar en **Red & Operaciones → Túneles VPN**. Se requiere rol `ADMIN` o `GERENTE` y feature `MIKROTIK`.
@@ -52,13 +52,17 @@ El agente usa token interno, comandos con argumentos sin shell, comprobación de
 
 El origen permitido es configurable con `VPN_BACKEND_CIDRS`; no depende de una IP efímera del contenedor. Las reglas se restauran al iniciar el agente. No configurar varias instancias del agente sobre el mismo host/archivo de estado.
 
-Tras cambios manuales en Docker/firewall, reconciliar sin alterar los túneles:
+Tras cambios manuales en Docker/firewall, reconciliar sin alterar los túneles. El agente corre
+como recurso Docker Compose en Coolify (desde 2026-12-16) con `network_mode: host`, así que
+Coolify le asigna un nombre de contenedor propio en cada deploy — nunca asumir un nombre fijo,
+resolverlo primero:
 
 ```sh
-docker exec sumtech_wg_agent node -e "require('./dist/vpn').reconcileAll().catch(()=>process.exit(1))"
+docker exec "$(docker ps --filter name=wg-agent --format '{{.Names}}')" \
+  node -e "require('./dist/vpn').reconcileAll().catch(()=>process.exit(1))"
 ```
 
-No eliminar el archivo de estado para solucionar un error: contiene las asignaciones, credenciales y protecciones. Respaldarlo junto con los directorios de WireGuard y SSTP con permisos de root. Las copias base de esta instalación están en `/opt/sumtech-vpn-agent/baseline` y `/opt/sumtech-sstp/baseline`.
+No eliminar el archivo de estado para solucionar un error: contiene las asignaciones, credenciales y protecciones. Respaldarlo junto con los directorios de WireGuard y SSTP con permisos de root. Las copias base de esta instalación están en `/opt/sumtech-vpn-agent/baseline` y `/opt/sumtech-sstp/baseline` (la instalación original manual, retirada tras migrar a Coolify — ver `sumtech-wg-agent/README.md`).
 
 La retirada del agente debe planificarse: detenerlo no revoca automáticamente los túneles. No eliminar WireGuard antes de migrar las dependencias TR-069 verificadas.
 
