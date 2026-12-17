@@ -1,9 +1,11 @@
 import { IsNotEmpty, IsString, IsOptional, MaxLength, IsEmail, IsBoolean } from 'class-validator';
+import { IsDominicanDocNumber } from '../../../common/validators/dominican-doc-number.validator';
 
 export class CreateSupplierDto {
   @IsNotEmpty({ message: 'El RNC o Cédula es obligatorio' })
   @IsString()
   @MaxLength(20)
+  @IsDominicanDocNumber(undefined)
   rnc: string;
 
   @IsNotEmpty({ message: 'La razón social del proveedor es obligatoria' })
@@ -48,6 +50,7 @@ export class UpdateSupplierDto {
   @IsOptional()
   @IsString()
   @MaxLength(20)
+  @IsDominicanDocNumber(undefined)
   rnc?: string;
 
   @IsOptional()

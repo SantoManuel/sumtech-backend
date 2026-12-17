@@ -1,4 +1,5 @@
 import { IsOptional, IsEmail, IsString, IsBoolean, IsEnum, IsNotEmpty } from 'class-validator';
+import { IsDominicanDocNumber } from '../../../common/validators/dominican-doc-number.validator';
 
 export class UpdateClientDto {
   @IsOptional()
@@ -16,6 +17,7 @@ export class UpdateClientDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty({ message: 'El número de documento no puede estar vacío' })
+  @IsDominicanDocNumber('docType')
   docNumber?: string;
 
   @IsOptional()

@@ -1,5 +1,6 @@
 import { IsNotEmpty, IsEnum, IsEmail, IsString, IsOptional, ValidateNested, IsNumber, IsUUID } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsDominicanDocNumber } from '../../../common/validators/dominican-doc-number.validator';
 
 export class CreateAddressDto {
   @IsNotEmpty()
@@ -68,6 +69,7 @@ export class CreateClientDto {
 
   @IsNotEmpty({ message: 'El número de documento es obligatorio' })
   @IsString()
+  @IsDominicanDocNumber('docType')
   docNumber: string;
 
   @IsEmail({}, { message: 'El correo electrónico no es válido' })
