@@ -229,6 +229,34 @@ describe('PosService', () => {
     );
   });
 
+  it('venta de hardware serializado: pasa serialNumbers y el contexto de la venta a reserveStockForSale', async () => {
+    const checkoutDto: any = {
+      clientId: 'client-1',
+      contractId: 'contract-1',
+      items: [
+        {
+          itemType: 'PRODUCT_HARDWARE',
+          itemId: 'prod-router-1',
+          concept: 'Router ONT Huawei HG8546M',
+          quantity: 1,
+          unitPrice: 1900,
+          itbisAmount: 342,
+          serialNumbers: ['HWTC-12345678'],
+        },
+      ],
+      paymentMethod: 'CASH',
+      ncfType: 'E31',
+    };
+
+    await service.checkout('user-admin-1', checkoutDto);
+
+    expect(inventoryService.reserveStockForSale).toHaveBeenCalledWith(
+      [{ productId: 'prod-router-1', quantity: 1, serialNumbers: ['HWTC-12345678'] }],
+      { clientId: 'client-1', contractId: 'contract-1', userId: 'user-admin-1' },
+      queryRunner,
+    );
+  });
+
   it('emite SALE_CONFIRMED con el userId real del cajero (bug: CrmSaleListener lo necesita para registrar la interacción en CRM)', async () => {
     const checkoutDto: any = {
       clientId: 'client-1',

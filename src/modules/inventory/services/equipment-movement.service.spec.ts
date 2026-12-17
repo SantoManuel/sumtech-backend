@@ -393,6 +393,94 @@ describe('EquipmentMovementService', () => {
     });
   });
 
+  describe('instalarEnClienteDirectoWithManager (venta de mostrador POS)', () => {
+    const customerEquipmentProduct = { id: 'p1', category: { articleType: 'CUSTOMER_EQUIPMENT' } };
+
+    it('vende directo del almacén al cliente y decrementa el agregado (a diferencia del flujo normal)', async () => {
+      const equipment: any = {
+        id: 'eq-1',
+        productId: 'p1',
+        locationType: EquipmentLocationType.WAREHOUSE,
+        condition: EquipmentCondition.NEW,
+        currentWarehouseId: 'w1',
+      };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment), save: jest.fn((e) => Promise.resolve(e)) },
+        productRepo: { findOne: jest.fn().mockResolvedValue(customerEquipmentProduct) },
+        movementRepo: { create: jest.fn((e) => e), save: jest.fn().mockResolvedValue({}) },
+        product: { stockCurrent: 5 },
+      });
+      withTransaction(manager);
+
+      const result = await service.instalarEnClienteDirectoWithManager(
+        manager as any,
+        'eq-1',
+        { clientId: 'client-1' },
+        'user-1',
+      );
+
+      expect(result.locationType).toBe(EquipmentLocationType.CLIENT);
+      expect(result.clientId).toBe('client-1');
+    });
+
+    it('rechaza si el equipo no está en almacén', async () => {
+      const equipment: any = { id: 'eq-1', locationType: EquipmentLocationType.TECHNICIAN, condition: EquipmentCondition.GOOD };
+      const manager = buildManagerMock({ serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) } });
+
+      await expect(
+        service.instalarEnClienteDirectoWithManager(manager as any, 'eq-1', { clientId: 'client-1' }, 'user-1'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza instalar un equipo dañado', async () => {
+      const equipment: any = { id: 'eq-1', locationType: EquipmentLocationType.WAREHOUSE, condition: EquipmentCondition.DAMAGED };
+      const manager = buildManagerMock({ serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) } });
+
+      await expect(
+        service.instalarEnClienteDirectoWithManager(manager as any, 'eq-1', { clientId: 'client-1' }, 'user-1'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza vender una herramienta de trabajo (TOOL_ASSET) a un cliente', async () => {
+      const equipment: any = { id: 'eq-1', productId: 'p-tool', locationType: EquipmentLocationType.WAREHOUSE, condition: EquipmentCondition.GOOD };
+      const toolProduct = { id: 'p-tool', category: { articleType: 'TOOL_ASSET' } };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) },
+        productRepo: { findOne: jest.fn().mockResolvedValue(toolProduct) },
+      });
+
+      await expect(
+        service.instalarEnClienteDirectoWithManager(manager as any, 'eq-1', { clientId: 'client-1' }, 'user-1'),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza si se indica contractId y el contrato no existe', async () => {
+      const equipment: any = { id: 'eq-1', productId: 'p1', locationType: EquipmentLocationType.WAREHOUSE, condition: EquipmentCondition.GOOD };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) },
+        productRepo: { findOne: jest.fn().mockResolvedValue(customerEquipmentProduct) },
+        contractRepo: { findOne: jest.fn().mockResolvedValue(null) },
+      });
+
+      await expect(
+        service.instalarEnClienteDirectoWithManager(manager as any, 'eq-1', { clientId: 'client-1', contractId: 'c-x' }, 'user-1'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('permite la venta sin contractId (hardware vendido suelto, sin contrato asociado)', async () => {
+      const equipment: any = { id: 'eq-1', productId: 'p1', locationType: EquipmentLocationType.WAREHOUSE, condition: EquipmentCondition.GOOD };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment), save: jest.fn((e) => Promise.resolve(e)) },
+        productRepo: { findOne: jest.fn().mockResolvedValue(customerEquipmentProduct) },
+        movementRepo: { create: jest.fn((e) => e), save: jest.fn().mockResolvedValue({}) },
+        product: { stockCurrent: 5 },
+      });
+
+      const result = await service.instalarEnClienteDirectoWithManager(manager as any, 'eq-1', { clientId: 'client-1' }, 'user-1');
+      expect(result.currentContractId).toBeNull();
+    });
+  });
+
   describe('desinstalar', () => {
     it('rechaza si el equipo no está instalado en un cliente', async () => {
       const equipment: any = { id: 'eq-1', locationType: EquipmentLocationType.WAREHOUSE };

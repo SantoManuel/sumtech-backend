@@ -10,6 +10,7 @@ import { adjustProductWarehouseStock } from './services/warehouse-stock.util';
 import { WarehouseEntity } from './entities/warehouse.entity';
 import { ProductEntity } from './entities/product.entity';
 import { StockMovementEntity } from './entities/stock-movement.entity';
+import { SerialNumberEntity } from './entities/serial-number.entity';
 
 /** Cubre solo `lookupByCode` (escaneo rápido) — el resto del servicio no tiene spec propio aún. */
 describe('InventoryService.lookupByCode', () => {
@@ -411,5 +412,196 @@ describe('InventoryService.transferBulkStock', () => {
       expect.objectContaining({ movementType: 'ADJUSTMENT', quantity: 2, previousStock: 5, newStock: 5 }),
     );
     expect(result.stockCurrent).toBe(5);
+  });
+});
+
+describe('InventoryService.findLowStock', () => {
+  let productRepository: any;
+  let warehouseStockRepository: any;
+  let service: InventoryService;
+  let qb: any;
+
+  beforeEach(() => {
+    qb = {
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      getMany: jest.fn(),
+    };
+    productRepository = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+    warehouseStockRepository = { find: jest.fn() };
+
+    service = new InventoryService(
+      {} as any,
+      {} as any,
+      productRepository,
+      {} as any,
+      {} as any,
+      {} as any,
+      warehouseStockRepository,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  it('no consulta warehouse_stock si no hay productos a granel en alerta', async () => {
+    qb.getMany.mockResolvedValue([{ id: 'p-serial', requiresSerial: true, stockCurrent: 1, stockMinimum: 5 }]);
+
+    const result = await service.findLowStock();
+
+    expect(warehouseStockRepository.find).not.toHaveBeenCalled();
+    expect(result[0].warehouseBreakdown).toEqual([]);
+  });
+
+  it('adjunta el desglose por almacén solo para productos a granel', async () => {
+    qb.getMany.mockResolvedValue([
+      { id: 'p-granel', requiresSerial: false, stockCurrent: 20, stockMinimum: 10 },
+      { id: 'p-serial', requiresSerial: true, stockCurrent: 1, stockMinimum: 5 },
+    ]);
+    warehouseStockRepository.find.mockResolvedValue([
+      { productId: 'p-granel', warehouseId: 'wh-1', quantity: 20, warehouse: { name: 'ALMACEN LEANDRO' } },
+      { productId: 'p-granel', warehouseId: 'wh-2', quantity: 0, warehouse: { name: 'ALMACEN PRINCIPAL' } },
+    ]);
+
+    const result = await service.findLowStock();
+
+    expect(warehouseStockRepository.find).toHaveBeenCalledWith({ where: { productId: expect.anything() }, relations: ['warehouse'] });
+    const granel = result.find((p) => p.id === 'p-granel')!;
+    expect(granel.warehouseBreakdown).toEqual([
+      { warehouseId: 'wh-1', warehouseName: 'ALMACEN LEANDRO', quantity: 20 },
+      { warehouseId: 'wh-2', warehouseName: 'ALMACEN PRINCIPAL', quantity: 0 },
+    ]);
+    const serial = result.find((p) => p.id === 'p-serial')!;
+    expect(serial.warehouseBreakdown).toEqual([]);
+  });
+});
+
+describe('InventoryService.reserveStockForSale', () => {
+  let productRepository: any;
+  let equipmentMovementService: any;
+  let serialRepo: any;
+  let manager: any;
+  let service: InventoryService;
+
+  beforeEach(() => {
+    productRepository = { findOneBy: jest.fn() };
+    serialRepo = { findOneBy: jest.fn() };
+    equipmentMovementService = { instalarEnClienteDirectoWithManager: jest.fn().mockResolvedValue({}) };
+
+    const repoMap = new Map<any, any>([
+      [ProductEntity, productRepository],
+      [SerialNumberEntity, serialRepo],
+    ]);
+    manager = { getRepository: jest.fn((entity: any) => repoMap.get(entity)) };
+
+    service = new InventoryService(
+      {} as any,
+      equipmentMovementService,
+      productRepository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  const qr = () => ({ manager }) as any;
+
+  it('rechaza si el producto no existe', async () => {
+    productRepository.findOneBy.mockResolvedValue(null);
+    await expect(
+      service.reserveStockForSale([{ productId: 'p1', quantity: 1 }], { clientId: 'c1', userId: 'u1' }, qr()),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('granel: rechaza si no hay stock agregado suficiente', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Cable', requiresSerial: false, stockCurrent: 1 });
+    await expect(
+      service.reserveStockForSale([{ productId: 'p1', quantity: 5 }], { clientId: 'c1', userId: 'u1' }, qr()),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('serializado: rechaza si no se envían seriales', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    await expect(
+      service.reserveStockForSale([{ productId: 'p1', quantity: 1 }], { clientId: 'c1', userId: 'u1' }, qr()),
+    ).rejects.toThrow(BadRequestException);
+    expect(equipmentMovementService.instalarEnClienteDirectoWithManager).not.toHaveBeenCalled();
+  });
+
+  it('serializado: rechaza si la cantidad de seriales no calza con quantity', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    await expect(
+      service.reserveStockForSale(
+        [{ productId: 'p1', quantity: 2, serialNumbers: ['SN-1'] }],
+        { clientId: 'c1', userId: 'u1' },
+        qr(),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('serializado: rechaza seriales repetidos en la misma venta', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    await expect(
+      service.reserveStockForSale(
+        [{ productId: 'p1', quantity: 2, serialNumbers: ['SN-1', 'SN-1'] }],
+        { clientId: 'c1', userId: 'u1' },
+        qr(),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('serializado: rechaza si el serial no existe', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    serialRepo.findOneBy.mockResolvedValue(null);
+    await expect(
+      service.reserveStockForSale(
+        [{ productId: 'p1', quantity: 1, serialNumbers: ['SN-404'] }],
+        { clientId: 'c1', userId: 'u1' },
+        qr(),
+      ),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('serializado: rechaza si el serial pertenece a otro producto', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    serialRepo.findOneBy.mockResolvedValue({ id: 'eq-1', serialNumber: 'SN-1', productId: 'OTHER' });
+    await expect(
+      service.reserveStockForSale(
+        [{ productId: 'p1', quantity: 1, serialNumbers: ['SN-1'] }],
+        { clientId: 'c1', userId: 'u1' },
+        qr(),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('serializado: transfiere cada serial al cliente vía EquipmentMovementService, uno por uno', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', name: 'Router', requiresSerial: true, stockCurrent: 5 });
+    serialRepo.findOneBy.mockImplementation(({ serialNumber }: any) =>
+      Promise.resolve({ id: `eq-${serialNumber}`, serialNumber, productId: 'p1' }),
+    );
+
+    await service.reserveStockForSale(
+      [{ productId: 'p1', quantity: 2, serialNumbers: ['SN-1', 'SN-2'] }],
+      { clientId: 'client-1', contractId: 'contract-1', userId: 'user-1' },
+      qr(),
+    );
+
+    expect(equipmentMovementService.instalarEnClienteDirectoWithManager).toHaveBeenCalledTimes(2);
+    expect(equipmentMovementService.instalarEnClienteDirectoWithManager).toHaveBeenCalledWith(
+      manager,
+      'eq-SN-1',
+      { clientId: 'client-1', contractId: 'contract-1' },
+      'user-1',
+    );
+    expect(equipmentMovementService.instalarEnClienteDirectoWithManager).toHaveBeenCalledWith(
+      manager,
+      'eq-SN-2',
+      { clientId: 'client-1', contractId: 'contract-1' },
+      'user-1',
+    );
   });
 });

@@ -1,6 +1,6 @@
 import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, QueryRunner, DataSource } from 'typeorm';
+import { Repository, QueryRunner, DataSource, In } from 'typeorm';
 import { TENANT_DATA_SOURCE } from '../../common/tenancy/tenant-datasource.provider';
 import { ProductEntity } from './entities/product.entity';
 import { SerialNumberEntity } from './entities/serial-number.entity';
@@ -87,12 +87,37 @@ export class InventoryService {
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
   }
 
-  async findLowStock() {
-    return this.productRepository
+  /**
+   * El agregado (`stockCurrent`) puede estar "saludable" sostenido por
+   * existencia en un almacén que nadie usa mientras el almacén real de
+   * consumo está en cero -- se adjunta el desglose real por almacén
+   * (`inv.warehouse_stock`) de cada producto a granel en alerta, para que se
+   * vea DÓNDE falta, no solo que falta. No aplica a productos serializados
+   * (su ubicación vive en Trazabilidad de Equipos, no en esta tabla).
+   */
+  async findLowStock(): Promise<Array<ProductEntity & { warehouseBreakdown: { warehouseId: string; warehouseName: string; quantity: number }[] }>> {
+    const products = await this.productRepository
       .createQueryBuilder('p')
       .where('p.stockCurrent <= p.stockMinimum')
       .orderBy('p.stockCurrent', 'ASC')
       .getMany();
+
+    const granelIds = products.filter((p) => !p.requiresSerial).map((p) => p.id);
+    const breakdownByProduct = new Map<string, { warehouseId: string; warehouseName: string; quantity: number }[]>();
+
+    if (granelIds.length > 0) {
+      const stockRows = await this.warehouseStockRepository.find({
+        where: { productId: In(granelIds) },
+        relations: ['warehouse'],
+      });
+      for (const row of stockRows) {
+        const list = breakdownByProduct.get(row.productId) || [];
+        list.push({ warehouseId: row.warehouseId, warehouseName: row.warehouse?.name || '—', quantity: Number(row.quantity) });
+        breakdownByProduct.set(row.productId, list);
+      }
+    }
+
+    return products.map((p) => ({ ...p, warehouseBreakdown: breakdownByProduct.get(p.id) || [] }));
   }
 
   async findProductById(id: string): Promise<ProductEntity> {
@@ -272,11 +297,20 @@ export class InventoryService {
   /**
    * Para productos a granel, descuenta automáticamente del almacén activo
    * más antiguo (`resolveWarehouse` sin almacén explícito) -- el punto de
-   * venta nunca pide elegir almacén. Los productos serializados siguen
-   * ajustando solo el agregado: la unidad específica se reserva/asigna en
-   * otro paso, no acá.
+   * venta nunca pide elegir almacén.
+   *
+   * Para productos serializados, exige el/los serial(es) concretos que se
+   * están vendiendo (uno por unidad) y los transfiere de verdad al cliente
+   * vía EquipmentMovementService.instalarEnClienteDirectoWithManager --
+   * antes solo se restaba el agregado sin tocar ningún SerialNumberEntity,
+   * dejando la unidad física "disponible en almacén" para siempre en
+   * Trazabilidad de Equipos y sin ninguna guarda de concurrencia real.
    */
-  async reserveStockForSale(items: { productId: string; quantity: number }[], queryRunner?: QueryRunner): Promise<void> {
+  async reserveStockForSale(
+    items: { productId: string; quantity: number; serialNumbers?: string[] }[],
+    sale: { clientId: string; contractId?: string; userId: string },
+    queryRunner?: QueryRunner,
+  ): Promise<void> {
     const manager = queryRunner ? queryRunner.manager : this.dataSource.manager;
     const productRepo = manager.getRepository(ProductEntity);
 
@@ -290,8 +324,30 @@ export class InventoryService {
       }
 
       if (prod.requiresSerial) {
-        prod.stockCurrent -= item.quantity;
-        await productRepo.save(prod);
+        if (!item.serialNumbers || item.serialNumbers.length !== item.quantity) {
+          throw new BadRequestException(
+            `Debe indicar exactamente ${item.quantity} serial(es)/MAC para el producto "${prod.name}"`,
+          );
+        }
+        if (new Set(item.serialNumbers).size !== item.serialNumbers.length) {
+          throw new BadRequestException(`Seriales repetidos en la misma venta para el producto "${prod.name}"`);
+        }
+
+        for (const serialNumber of item.serialNumbers) {
+          const serial = await manager.getRepository(SerialNumberEntity).findOneBy({ serialNumber });
+          if (!serial) {
+            throw new NotFoundException(`Serial "${serialNumber}" no encontrado`);
+          }
+          if (serial.productId !== prod.id) {
+            throw new BadRequestException(`El serial "${serialNumber}" no corresponde al producto "${prod.name}"`);
+          }
+          await this.equipmentMovementService.instalarEnClienteDirectoWithManager(
+            manager,
+            serial.id,
+            { clientId: sale.clientId, contractId: sale.contractId },
+            sale.userId,
+          );
+        }
       } else {
         const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity));
         await adjustProductWarehouseStock(manager, prod.id, warehouse.id, -item.quantity);

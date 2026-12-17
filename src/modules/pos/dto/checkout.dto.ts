@@ -1,16 +1,17 @@
-import { 
-  IsNotEmpty, 
-  IsUUID, 
-  IsEnum, 
-  IsArray, 
-  ValidateNested, 
-  IsPositive, 
-  IsInt, 
-  Min, 
-  Max, 
-  IsOptional, 
-  IsNumber, 
-  IsString 
+import {
+  IsNotEmpty,
+  IsUUID,
+  IsEnum,
+  IsArray,
+  ValidateNested,
+  IsPositive,
+  IsInt,
+  Min,
+  Max,
+  IsOptional,
+  IsNumber,
+  IsString,
+  ArrayMinSize,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -35,6 +36,18 @@ export class CheckoutItemDto {
 
   @IsNumber()
   itbisAmount: number;
+
+  /**
+   * Obligatorio cuando itemType='PRODUCT_HARDWARE' Y el producto requiere
+   * serial/MAC: un elemento por unidad vendida (debe calzar con `quantity`).
+   * InventoryService.reserveStockForSale rechaza la venta si falta o no
+   * calza -- ya no se puede vender hardware serializado "a ciegas".
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsString({ each: true })
+  serialNumbers?: string[];
 }
 
 export class CheckoutDto {

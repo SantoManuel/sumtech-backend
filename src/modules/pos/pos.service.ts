@@ -120,13 +120,19 @@ export class PosService {
         }
       }
 
-      // 2. Filtrar hardware físico para reserva de stock en almacén
+      // 2. Filtrar hardware físico para reserva de stock en almacén -- si
+      // requiere serial, reserveStockForSale exige serialNumbers y transfiere
+      // esa(s) unidad(es) concreta(s) al cliente, no solo resta un contador.
       const hardwareItems = dto.items
         .filter((item) => item.itemType === 'PRODUCT_HARDWARE' && item.itemId)
-        .map((item) => ({ productId: item.itemId!, quantity: item.quantity }));
+        .map((item) => ({ productId: item.itemId!, quantity: item.quantity, serialNumbers: item.serialNumbers }));
 
       if (hardwareItems.length > 0) {
-        await this.inventoryService.reserveStockForSale(hardwareItems, queryRunner);
+        await this.inventoryService.reserveStockForSale(
+          hardwareItems,
+          { clientId: dto.clientId, contractId: dto.contractId, userId },
+          queryRunner,
+        );
       }
 
       // 3. Calcular montos — el servidor es la autoridad fiscal: recalcula

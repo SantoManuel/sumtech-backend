@@ -225,6 +225,73 @@ export class EquipmentMovementService {
     });
   }
 
+  /**
+   * Venta de mostrador (POS): el cliente se lleva el equipo directamente del
+   * almacén, sin pasar por un técnico (a diferencia de `instalarEnCliente`,
+   * que EXIGE que ya esté con uno -- flujo normal almacén→técnico→cliente).
+   * Recibe un `manager` externo para poder ejecutarse como parte de la misma
+   * transacción ACID del checkout del POS (ver InventoryService.reserveStockForSale).
+   *
+   * A diferencia de `instalarEnCliente`, SÍ descuenta el agregado del
+   * almacén acá: en el flujo normal eso ya ocurrió antes, al entregarle el
+   * equipo al técnico (`asignarATecnicoWithManager`); acá es la primera y
+   * única vez que el equipo sale del almacén.
+   */
+  async instalarEnClienteDirectoWithManager(
+    manager: EntityManager,
+    equipmentItemId: string,
+    dto: { clientId: string; contractId?: string; notes?: string },
+    userId: string,
+  ): Promise<SerialNumberEntity> {
+    const equipment = await this.lockEquipment(manager, equipmentItemId);
+
+    if (equipment.locationType !== EquipmentLocationType.WAREHOUSE) {
+      throw new BadRequestException(
+        `Solo se puede vender de mostrador un equipo que esté en almacén (estado actual: ${equipment.locationType})`,
+      );
+    }
+    if (!USABLE_CONDITIONS.includes(equipment.condition)) {
+      throw new BadRequestException(`No se puede vender un equipo en condición ${equipment.condition}`);
+    }
+
+    const productWithCategory = await manager.getRepository(ProductEntity).findOne({
+      where: { id: equipment.productId },
+      relations: ['category'],
+    });
+    if (productWithCategory?.category?.articleType === ArticleType.TOOL_ASSET) {
+      throw new BadRequestException('Una herramienta de trabajo no puede venderse a un cliente');
+    }
+
+    if (dto.contractId) {
+      const contract = await manager.getRepository(ContractEntity).findOne({ where: { id: dto.contractId } });
+      if (!contract) {
+        throw new NotFoundException(`Contrato ${dto.contractId} no encontrado`);
+      }
+      if (!['PENDING_INSTALL', 'ACTIVE'].includes(contract.status)) {
+        throw new BadRequestException(
+          `El contrato ${contract.contractNumber} no admite instalación de equipos (estado: ${contract.status})`,
+        );
+      }
+    }
+
+    const saved = await this.persistTransition(
+      manager,
+      equipment,
+      {
+        movementType: EquipmentMovementType.INSTALAR_EN_CLIENTE,
+        toLocationType: EquipmentLocationType.CLIENT,
+        toClientId: dto.clientId,
+        toContractId: dto.contractId,
+        conditionAfter: equipment.condition,
+        notes: dto.notes || 'Venta de mostrador (POS)',
+      },
+      userId,
+    );
+
+    await adjustWarehouseStock(manager, saved.productId, -1);
+    return saved;
+  }
+
   async desinstalar(equipmentItemId: string, dto: UninstallDto, userId: string): Promise<SerialNumberEntity> {
     return this.dataSource.transaction(async (manager) => {
       const equipment = await this.lockEquipment(manager, equipmentItemId);
