@@ -186,6 +186,7 @@ export class ProductsImportService {
     ]);
     const categoryIndex = buildNameIndex(categories.map((c) => ({ id: c.id, names: [c.name] })));
     const supplierIndex = buildNameIndex(suppliers.map((s) => ({ id: s.id, names: [s.businessName, s.tradeName] })));
+    const categoryDefaultRequiresSerialById = new Map(categories.map((c) => [c.id, c.defaultRequiresSerial]));
 
     const results: ProductImportRowResult[] = [];
     let created = 0;
@@ -193,7 +194,7 @@ export class ProductsImportService {
     let failed = 0;
 
     for (const row of dto.rows) {
-      const result = await this.importOneRow(row, dto, categoryIndex, supplierIndex);
+      const result = await this.importOneRow(row, dto, categoryIndex, supplierIndex, categoryDefaultRequiresSerialById);
       results.push(result);
       if (result.status === 'created') created++;
       else if (result.status === 'skipped') skipped++;
@@ -208,6 +209,7 @@ export class ProductsImportService {
     dto: ConfirmProductsImportDto,
     categoryIndex: Map<string, string>,
     supplierIndex: Map<string, string>,
+    categoryDefaultRequiresSerialById: Map<string, boolean>,
   ): Promise<ProductImportRowResult> {
     const nombre = (row.nombre || '').trim();
     const sku = (row.sku || '').trim();
@@ -247,8 +249,15 @@ export class ProductsImportService {
       costPrice: parseMoneyAmount(row.precioCosto),
       salePrice: row.precioVenta ? parseMoneyAmount(row.precioVenta) : undefined,
       stockMinimum: row.stockMinimo ? Math.max(0, Math.round(parseMoneyAmount(row.stockMinimo))) : 10,
+      // Si el archivo no trae la columna, hereda el default de la categoría
+      // (igual que al crear un producto a mano en el modal) en vez de caer
+      // en el `true` fijo de la entidad -- antes dejaba 200 filas de una
+      // categoría consumible marcadas como serializadas por no llenar esa
+      // columna opcional.
       requiresSerial:
-        row.requiereSerial !== undefined && row.requiereSerial.trim() !== '' ? parseYesNo(row.requiereSerial, true) : undefined,
+        row.requiereSerial !== undefined && row.requiereSerial.trim() !== ''
+          ? parseYesNo(row.requiereSerial, true)
+          : categoryDefaultRequiresSerialById.get(categoryId),
     };
 
     try {

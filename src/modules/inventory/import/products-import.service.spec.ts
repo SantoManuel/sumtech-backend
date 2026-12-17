@@ -8,7 +8,11 @@ describe('ProductsImportService', () => {
   let supplierRepository: any;
   let inventoryService: any;
 
-  const categories = [{ id: 'cat-onu', name: 'ONU', isActive: true }, { id: 'cat-router', name: 'Router', isActive: true }];
+  const categories = [
+    { id: 'cat-onu', name: 'ONU', isActive: true, defaultRequiresSerial: true },
+    { id: 'cat-router', name: 'Router', isActive: true, defaultRequiresSerial: true },
+    { id: 'cat-conectores', name: 'Conectores', isActive: true, defaultRequiresSerial: false },
+  ];
   const suppliers = [{ id: 'sup-huawei', businessName: 'Huawei Dominicana SRL', tradeName: 'Huawei RD', isActive: true }];
 
   beforeEach(() => {
@@ -49,7 +53,11 @@ describe('ProductsImportService', () => {
       expect(result.rows[0].categoryResolved).toBe(true);
       expect(result.rows[0].supplierResolved).toBe(true);
       expect(result.rows[0].errors).toEqual([]);
-      expect(result.existingCategories).toEqual([{ id: 'cat-onu', name: 'ONU' }, { id: 'cat-router', name: 'Router' }]);
+      expect(result.existingCategories).toEqual([
+        { id: 'cat-onu', name: 'ONU' },
+        { id: 'cat-router', name: 'Router' },
+        { id: 'cat-conectores', name: 'Conectores' },
+      ]);
     });
 
     it('marca como no resuelta una categoría que no existe en el catálogo', async () => {
@@ -211,6 +219,35 @@ describe('ProductsImportService', () => {
       expect(inventoryService.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({ stockMinimum: 10, salePrice: undefined, unitOfMeasure: undefined }),
       );
+    });
+
+    it('sin columna "Requiere Serial", hereda el default de la categoría en vez del true fijo de la entidad', async () => {
+      await service.confirm({
+        rows: [
+          { rowNumber: 2, nombre: 'Conector SC/APC', sku: 'CON-1', categoria: 'Conectores', marca: 'Corning', modelo: 'Fast-SC', precioCosto: '50' },
+        ],
+      } as any);
+
+      expect(inventoryService.createProduct).toHaveBeenCalledWith(expect.objectContaining({ requiresSerial: false }));
+    });
+
+    it('con columna "Requiere Serial" explícita, esta prevalece sobre el default de la categoría', async () => {
+      await service.confirm({
+        rows: [
+          {
+            rowNumber: 2,
+            nombre: 'Conector Especial',
+            sku: 'CON-2',
+            categoria: 'Conectores',
+            marca: 'Corning',
+            modelo: 'Fast-SC-X',
+            precioCosto: '50',
+            requiereSerial: 'Si',
+          },
+        ],
+      } as any);
+
+      expect(inventoryService.createProduct).toHaveBeenCalledWith(expect.objectContaining({ requiresSerial: true }));
     });
   });
 });
