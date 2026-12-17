@@ -21,6 +21,7 @@ import { ProductEntity } from '../modules/inventory/entities/product.entity';
 import { SerialNumberEntity } from '../modules/inventory/entities/serial-number.entity';
 import { StockMovementEntity } from '../modules/inventory/entities/stock-movement.entity';
 import { WarehouseEntity } from '../modules/inventory/entities/warehouse.entity';
+import { WarehouseStockEntity } from '../modules/inventory/entities/warehouse-stock.entity';
 import { EquipmentMovementEntity } from '../modules/inventory/entities/equipment-movement.entity';
 import { StockItemEntity } from '../modules/inventory/entities/stock-item.entity';
 import { CategoryEntity } from '../modules/inventory/entities/category.entity';
@@ -139,6 +140,7 @@ export const entities = [
   SerialNumberEntity,
   StockMovementEntity,
   WarehouseEntity,
+  WarehouseStockEntity,
   EquipmentMovementEntity,
   StockItemEntity,
   CategoryEntity,
