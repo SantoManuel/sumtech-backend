@@ -21,6 +21,7 @@ import {
   ReturnFromRepairDto,
   RetireEquipmentDto,
   AdjustEquipmentDto,
+  TransferWarehouseDto,
 } from '../dto/equipment-actions.dto';
 import { FilterSerialDto } from '../dto/filter-inventory.dto';
 import {
@@ -516,6 +517,50 @@ export class EquipmentMovementService {
         await adjustWarehouseStock(manager, saved.productId, willBeUsableInWarehouse ? 1 : -1);
       }
       return saved;
+    });
+  }
+
+  /**
+   * Mueve un equipo que ya está en almacén a OTRO almacén -- caso de uso
+   * frecuente (redistribuir stock serializado entre bodegas) que antes solo
+   * era alcanzable con el formulario genérico de ajuste de conteo físico.
+   * No ajusta `stockCurrent`: el total agregado del producto no cambia, solo
+   * en qué almacén está registrado.
+   */
+  async transferirAlmacen(
+    equipmentItemId: string,
+    dto: TransferWarehouseDto,
+    userId: string,
+  ): Promise<SerialNumberEntity> {
+    return this.dataSource.transaction(async (manager) => {
+      const equipment = await this.lockEquipment(manager, equipmentItemId);
+
+      if (equipment.locationType !== EquipmentLocationType.WAREHOUSE) {
+        throw new BadRequestException(
+          `Solo se puede transferir entre almacenes un equipo que esté actualmente en almacén (estado actual: ${equipment.locationType})`,
+        );
+      }
+
+      const warehouse = await manager.getRepository(WarehouseEntity).findOneBy({ id: dto.warehouseId });
+      if (!warehouse) {
+        throw new NotFoundException(`Almacén ${dto.warehouseId} no encontrado`);
+      }
+      if (equipment.currentWarehouseId === warehouse.id) {
+        throw new BadRequestException('El equipo ya se encuentra en ese almacén');
+      }
+
+      return this.persistTransition(
+        manager,
+        equipment,
+        {
+          movementType: EquipmentMovementType.TRANSFERIR_ENTRE_ALMACENES,
+          toLocationType: EquipmentLocationType.WAREHOUSE,
+          toWarehouseId: warehouse.id,
+          conditionAfter: equipment.condition,
+          notes: dto.notes,
+        },
+        userId,
+      );
     });
   }
 

@@ -143,3 +143,18 @@ export class AdjustEquipmentDto {
   @MaxLength(255)
   reason: string;
 }
+
+/** Mueve un equipo que YA está en almacén a otro almacén -- a diferencia de
+ * `AdjustEquipmentDto` (pensado para corregir un conteo físico con cualquier
+ * ubicación/condición), este es el caso específico y de uso frecuente de
+ * redistribuir stock serializado entre bodegas. */
+export class TransferWarehouseDto {
+  @IsNotEmpty()
+  @IsUUID('4')
+  warehouseId: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  notes?: string;
+}

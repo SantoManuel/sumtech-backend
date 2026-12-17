@@ -26,6 +26,7 @@ import {
   ReturnFromRepairDto,
   RetireEquipmentDto,
   AdjustEquipmentDto,
+  TransferWarehouseDto,
 } from './dto/equipment-actions.dto';
 import {
   IngresoConsumableDto,
@@ -304,6 +305,16 @@ export class InventoryController {
     @Body() dto: ReturnToWarehouseDto,
   ) {
     return this.equipmentMovementService.devolverAlmacen(id, userId, dto?.warehouseId);
+  }
+
+  @Post('equipment/:id/transfer-warehouse')
+  @Roles(...ADMIN_ROLES)
+  async transferWarehouse(
+    @Param('id') id: string,
+    @CurrentUser('sub') userId: string,
+    @Body() dto: TransferWarehouseDto,
+  ) {
+    return this.equipmentMovementService.transferirAlmacen(id, dto, userId);
   }
 
   @Post('equipment/:id/transfer-technician')

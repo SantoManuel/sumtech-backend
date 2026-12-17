@@ -457,6 +457,73 @@ describe('EquipmentMovementService', () => {
     });
   });
 
+  describe('transferirAlmacen', () => {
+    it('rechaza si el equipo no está actualmente en almacén', async () => {
+      const equipment: any = { id: 'eq-1', locationType: EquipmentLocationType.TECHNICIAN };
+      const manager = buildManagerMock({ serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) } });
+      withTransaction(manager);
+
+      await expect(service.transferirAlmacen('eq-1', { warehouseId: 'wh-2' }, 'user-1')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('rechaza si el almacén destino no existe', async () => {
+      const equipment: any = {
+        id: 'eq-1',
+        locationType: EquipmentLocationType.WAREHOUSE,
+        currentWarehouseId: 'wh-1',
+      };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) },
+        warehouseRepo: { findOneBy: jest.fn().mockResolvedValue(null) },
+      });
+      withTransaction(manager);
+
+      await expect(service.transferirAlmacen('eq-1', { warehouseId: 'wh-2' }, 'user-1')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('rechaza transferir al mismo almacén que ya lo tiene', async () => {
+      const equipment: any = {
+        id: 'eq-1',
+        locationType: EquipmentLocationType.WAREHOUSE,
+        currentWarehouseId: 'wh-1',
+      };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment) },
+        warehouseRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'wh-1', name: 'ALMACEN PRINCIPAL' }) },
+      });
+      withTransaction(manager);
+
+      await expect(service.transferirAlmacen('eq-1', { warehouseId: 'wh-1' }, 'user-1')).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('mueve el equipo de un almacén a otro conservando la condición', async () => {
+      const equipment: any = {
+        id: 'eq-1',
+        locationType: EquipmentLocationType.WAREHOUSE,
+        currentWarehouseId: 'wh-1',
+        condition: EquipmentCondition.GOOD,
+      };
+      const manager = buildManagerMock({
+        serialRepo: { findOne: jest.fn().mockResolvedValue(equipment), save: jest.fn((e) => Promise.resolve(e)) },
+        warehouseRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'wh-2', name: 'ALMACEN EDDY' }) },
+        movementRepo: { create: jest.fn((e) => e), save: jest.fn().mockResolvedValue({}) },
+      });
+      withTransaction(manager);
+
+      const result = await service.transferirAlmacen('eq-1', { warehouseId: 'wh-2', notes: 'Redistribución' }, 'user-1');
+
+      expect(result.locationType).toBe(EquipmentLocationType.WAREHOUSE);
+      expect(result.currentWarehouseId).toBe('wh-2');
+      expect(result.condition).toBe(EquipmentCondition.GOOD);
+    });
+  });
+
   describe('reportarDano', () => {
     it('rechaza reportar daño en un equipo dado de baja', async () => {
       const equipment: any = { id: 'eq-1', locationType: EquipmentLocationType.RETIRED };
