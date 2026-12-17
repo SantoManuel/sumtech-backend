@@ -14,6 +14,11 @@ export class FilterProductDto extends PaginationDto {
   @Transform(({ value }) => (value === undefined ? undefined : value === 'true' || value === true))
   @IsBoolean()
   requiresSerial?: boolean;
+
+  /** Solo productos a granel con existencia registrada (>0) en ESE almacén específico. */
+  @IsOptional()
+  @IsUUID('4')
+  warehouseId?: string;
 }
 
 export class FilterSerialDto extends PaginationDto {

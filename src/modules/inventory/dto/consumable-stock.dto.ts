@@ -43,6 +43,11 @@ export class SalidaATecnicoDto {
   @IsPositive()
   quantity: number;
 
+  /** Almacén del que sale el material. Si no se indica, se usa el almacén por defecto del sistema (el más antiguo activo). */
+  @IsOptional()
+  @IsUUID('4')
+  warehouseId?: string;
+
   @IsOptional()
   @IsUUID('4')
   ticketId?: string;
@@ -89,6 +94,11 @@ export class DevolucionAlmacenConsumableDto {
   @IsPositive()
   quantity: number;
 
+  /** Almacén al que vuelve el material. Si no se indica, se usa el almacén por defecto del sistema (el más antiguo activo). */
+  @IsOptional()
+  @IsUUID('4')
+  warehouseId?: string;
+
   @IsOptional()
   @IsString()
   notes?: string;
@@ -102,6 +112,11 @@ export class AjusteConsumableDto {
   @IsOptional()
   @IsUUID('4')
   employeeId?: string;
+
+  /** Solo aplica cuando se ajusta el almacén (employeeId vacío). Si no se indica, se usa el almacén por defecto del sistema. */
+  @IsOptional()
+  @IsUUID('4')
+  warehouseId?: string;
 
   @IsNotEmpty()
   @IsNumber()

@@ -5,6 +5,7 @@ import { TENANT_DATA_SOURCE } from '../../../common/tenancy/tenant-datasource.pr
 import { ProductEntity } from '../entities/product.entity';
 import { StockItemEntity } from '../entities/stock-item.entity';
 import { StockMovementEntity } from '../entities/stock-movement.entity';
+import { WarehouseEntity } from '../entities/warehouse.entity';
 import {
   IngresoConsumableDto,
   SalidaATecnicoDto,
@@ -12,7 +13,7 @@ import {
   DevolucionAlmacenConsumableDto,
   AjusteConsumableDto,
 } from '../dto/consumable-stock.dto';
-import { adjustWarehouseStock } from './warehouse-stock.util';
+import { adjustProductWarehouseStock, resolveWarehouse } from './warehouse-stock.util';
 
 const UNIQUE_VIOLATION = '23505';
 
@@ -34,8 +35,9 @@ export class ConsumableStockService {
     return this.dataSource.transaction(async (manager) => {
       const product = await this.validateBulkProduct(manager, dto.productId);
       const previousStock = product.stockCurrent;
+      const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), dto.warehouseId);
 
-      await adjustWarehouseStock(manager, product.id, dto.quantity);
+      await adjustProductWarehouseStock(manager, product.id, warehouse.id, dto.quantity);
 
       await this.saveMovement(manager, {
         productId: product.id,
@@ -68,8 +70,9 @@ export class ConsumableStockService {
   async salidaATecnicoWithManager(manager: EntityManager, dto: SalidaATecnicoDto, userId: string): Promise<StockItemEntity> {
     const product = await this.validateBulkProduct(manager, dto.productId);
     const previousStock = product.stockCurrent;
+    const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), dto.warehouseId);
 
-    await adjustWarehouseStock(manager, product.id, -dto.quantity);
+    await adjustProductWarehouseStock(manager, product.id, warehouse.id, -dto.quantity);
     const stockItem = await this.incrementTechnicianStock(manager, dto.productId, dto.employeeId, dto.quantity);
 
     await this.saveMovement(manager, {
@@ -120,9 +123,10 @@ export class ConsumableStockService {
   ): Promise<StockItemEntity> {
     const product = await this.validateBulkProduct(manager, dto.productId);
     const previousStock = product.stockCurrent;
+    const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), dto.warehouseId);
 
     const stockItem = await this.incrementTechnicianStock(manager, dto.productId, dto.employeeId, -dto.quantity);
-    await adjustWarehouseStock(manager, product.id, dto.quantity);
+    await adjustProductWarehouseStock(manager, product.id, warehouse.id, dto.quantity);
 
     await this.saveMovement(manager, {
       productId: product.id,
@@ -170,7 +174,8 @@ export class ConsumableStockService {
       }
 
       const previousStock = product.stockCurrent;
-      await adjustWarehouseStock(manager, product.id, dto.quantityDelta);
+      const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), dto.warehouseId);
+      await adjustProductWarehouseStock(manager, product.id, warehouse.id, dto.quantityDelta);
       const updated = await manager.getRepository(ProductEntity).findOneByOrFail({ id: product.id });
 
       await this.saveMovement(manager, {

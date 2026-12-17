@@ -20,6 +20,7 @@ describe('InventoryService.lookupByCode', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
   });
 
@@ -75,6 +76,7 @@ describe('InventoryService.warehouses', () => {
       {} as any,
       {} as any,
       warehouseRepository,
+      {} as any,
       {} as any,
       {} as any,
       {} as any,
@@ -161,6 +163,7 @@ describe('InventoryService.productsAndSuppliers', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
       supplierRepository,
       {} as any,
     );
@@ -240,7 +243,7 @@ describe('InventoryService.findAllProducts', () => {
     };
     productRepository = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
 
-    service = new InventoryService({} as any, {} as any, productRepository, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    service = new InventoryService({} as any, {} as any, productRepository, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
   });
 
   it('sin filtro requiresSerial no agrega la cláusula WHERE correspondiente', async () => {

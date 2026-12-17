@@ -6,6 +6,7 @@ import { ProductEntity } from './entities/product.entity';
 import { SerialNumberEntity } from './entities/serial-number.entity';
 import { StockMovementEntity } from './entities/stock-movement.entity';
 import { WarehouseEntity } from './entities/warehouse.entity';
+import { WarehouseStockEntity } from './entities/warehouse-stock.entity';
 import { CategoryEntity } from './entities/category.entity';
 import { SupplierEntity } from './entities/supplier.entity';
 import { EmployeeEntity } from '../employees/entities/employee.entity';
@@ -18,7 +19,7 @@ import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { FilterProductDto } from './dto/filter-inventory.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { EquipmentMovementService } from './services/equipment-movement.service';
-import { adjustWarehouseStock } from './services/warehouse-stock.util';
+import { adjustProductWarehouseStock, resolveWarehouse } from './services/warehouse-stock.util';
 
 @Injectable()
 export class InventoryService {
@@ -33,6 +34,8 @@ export class InventoryService {
     private readonly movementRepository: Repository<StockMovementEntity>,
     @InjectRepository(WarehouseEntity)
     private readonly warehouseRepository: Repository<WarehouseEntity>,
+    @InjectRepository(WarehouseStockEntity)
+    private readonly warehouseStockRepository: Repository<WarehouseStockEntity>,
     @InjectRepository(CategoryEntity)
     private readonly categoryRepository: Repository<CategoryEntity>,
     @InjectRepository(SupplierEntity)
@@ -60,6 +63,17 @@ export class InventoryService {
 
     if (filterDto.requiresSerial !== undefined) {
       query.andWhere('p.requiresSerial = :requiresSerial', { requiresSerial: filterDto.requiresSerial });
+    }
+
+    if (filterDto.warehouseId) {
+      // Solo productos a granel con existencia real (>0) en ese almacén -- un
+      // producto serializado se filtra por almacén desde /inventory/equipment,
+      // no desde acá (su existencia vive por unidad, no en warehouse_stock).
+      // Para ver la cantidad exacta en ESE almacén, use el desglose de
+      // GET /inventory/products/:id/warehouse-stock.
+      query.innerJoin(WarehouseStockEntity, 'ws', 'ws.productId = p.id AND ws.warehouseId = :warehouseId AND ws.quantity > 0', {
+        warehouseId: filterDto.warehouseId,
+      });
     }
 
     if (filterDto.search) {
@@ -90,6 +104,15 @@ export class InventoryService {
       throw new NotFoundException(`Producto con ID ${id} no encontrado`);
     }
     return prod;
+  }
+
+  /** Desglose real de existencia por almacén de un producto a granel (fuente de verdad: inv.warehouse_stock). */
+  async getProductWarehouseStock(productId: string): Promise<WarehouseStockEntity[]> {
+    return this.warehouseStockRepository.find({
+      where: { productId },
+      relations: ['warehouse'],
+      order: { quantity: 'DESC' },
+    });
   }
 
   async createProduct(dto: CreateProductDto): Promise<ProductEntity> {
@@ -153,8 +176,16 @@ export class InventoryService {
     return this.serialRepository.save(serial);
   }
 
+  /**
+   * Para productos a granel, descuenta automáticamente del almacén por
+   * defecto del producto (`defaultWarehouseId`, o el almacén activo más
+   * antiguo si no tiene uno asignado) -- el punto de venta nunca pide elegir
+   * almacén. Los productos serializados siguen ajustando solo el agregado:
+   * la unidad específica se reserva/asigna en otro paso, no acá.
+   */
   async reserveStockForSale(items: { productId: string; quantity: number }[], queryRunner?: QueryRunner): Promise<void> {
-    const productRepo = queryRunner ? queryRunner.manager.getRepository(ProductEntity) : this.productRepository;
+    const manager = queryRunner ? queryRunner.manager : this.dataSource.manager;
+    const productRepo = manager.getRepository(ProductEntity);
 
     for (const item of items) {
       const prod = await productRepo.findOneBy({ id: item.productId });
@@ -165,8 +196,13 @@ export class InventoryService {
         throw new BadRequestException(`Stock insuficiente para el producto ${prod.name}. Disponible: ${prod.stockCurrent}, Solicitado: ${item.quantity}`);
       }
 
-      prod.stockCurrent -= item.quantity;
-      await productRepo.save(prod);
+      if (prod.requiresSerial) {
+        prod.stockCurrent -= item.quantity;
+        await productRepo.save(prod);
+      } else {
+        const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), prod.defaultWarehouseId);
+        await adjustProductWarehouseStock(manager, prod.id, warehouse.id, -item.quantity);
+      }
     }
   }
 
@@ -251,7 +287,8 @@ export class InventoryService {
         quantityForKardex = dto.quantity;
       }
 
-      await adjustWarehouseStock(manager, product.id, delta);
+      const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), dto.warehouseId);
+      await adjustProductWarehouseStock(manager, product.id, warehouse.id, delta);
       const updated = await manager.getRepository(ProductEntity).findOneByOrFail({ id: product.id });
 
       await manager.getRepository(StockMovementEntity).save(

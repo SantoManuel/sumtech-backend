@@ -191,7 +191,7 @@ describe('DispatchService', () => {
       );
       expect(consumableStockService.salidaATecnicoWithManager).toHaveBeenCalledWith(
         manager,
-        { productId: 'p1', employeeId: 'tech-1', quantity: 10 },
+        { productId: 'p1', employeeId: 'tech-1', quantity: 10, warehouseId: 'w1' },
         'user-1',
       );
       expect(result.status).toBe(DispatchStatus.DISPATCHED);
@@ -271,7 +271,7 @@ describe('DispatchService', () => {
       expect(equipmentMovementService.devolverAlmacenWithManager).toHaveBeenCalledWith(manager, 'eq1', 'user-1', 'w1');
       expect(consumableStockService.devolverAlmacenWithManager).toHaveBeenCalledWith(
         manager,
-        { productId: 'p1', employeeId: 'tech-1', quantity: 10 },
+        { productId: 'p1', employeeId: 'tech-1', quantity: 10, warehouseId: 'w1' },
         'user-1',
       );
       expect(result.status).toBe(DispatchStatus.REJECTED);

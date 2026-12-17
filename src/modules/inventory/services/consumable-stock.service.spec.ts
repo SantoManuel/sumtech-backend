@@ -3,6 +3,21 @@ import { ConsumableStockService } from './consumable-stock.service';
 import { ProductEntity } from '../entities/product.entity';
 import { StockItemEntity } from '../entities/stock-item.entity';
 import { StockMovementEntity } from '../entities/stock-movement.entity';
+import { WarehouseEntity } from '../entities/warehouse.entity';
+import { WarehouseStockEntity } from '../entities/warehouse-stock.entity';
+
+function defaultWarehouseRepo() {
+  return { findOne: jest.fn().mockResolvedValue({ id: 'wh-default', isActive: true }), findOneBy: jest.fn() };
+}
+
+/** Por defecto hay existencia abundante en el almacén -- estos tests no evalúan insuficiencia por almacén. */
+function defaultWarehouseStockRepo() {
+  return {
+    findOne: jest.fn().mockResolvedValue({ productId: 'any', warehouseId: 'wh-default', quantity: 1_000_000 }),
+    create: jest.fn((e: any) => e),
+    save: jest.fn((e: any) => Promise.resolve(e)),
+  };
+}
 
 function createStockQueryBuilder(product: { stockCurrent: number }) {
   let delta = 0;
@@ -36,12 +51,16 @@ function buildManagerMock(overrides: {
   productRepo?: any;
   stockItemRepo?: any;
   movementRepo?: any;
+  warehouseRepo?: any;
+  warehouseStockRepo?: any;
   product?: { stockCurrent: number };
 }) {
   const repoMap = new Map<any, any>([
     [ProductEntity, overrides.productRepo],
     [StockItemEntity, overrides.stockItemRepo],
     [StockMovementEntity, overrides.movementRepo],
+    [WarehouseEntity, overrides.warehouseRepo || defaultWarehouseRepo()],
+    [WarehouseStockEntity, overrides.warehouseStockRepo || defaultWarehouseStockRepo()],
   ]);
   return {
     getRepository: jest.fn((entity: any) => repoMap.get(entity)),

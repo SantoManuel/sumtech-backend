@@ -10,6 +10,7 @@ import { StockMovementEntity } from './entities/stock-movement.entity';
 import { WarehouseEntity } from './entities/warehouse.entity';
 import { EquipmentMovementEntity } from './entities/equipment-movement.entity';
 import { StockItemEntity } from './entities/stock-item.entity';
+import { WarehouseStockEntity } from './entities/warehouse-stock.entity';
 import { CategoryEntity } from './entities/category.entity';
 import { SupplierEntity } from './entities/supplier.entity';
 import { DispatchEntity } from './entities/dispatch.entity';
@@ -34,6 +35,7 @@ import { SerialsImportService } from './import/serials-import.service';
       WarehouseEntity,
       EquipmentMovementEntity,
       StockItemEntity,
+      WarehouseStockEntity,
       CategoryEntity,
       SupplierEntity,
       DispatchEntity,

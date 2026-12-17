@@ -230,7 +230,7 @@ export class DispatchService {
         } else {
           await this.consumableStockService.salidaATecnicoWithManager(
             manager,
-            { productId: line.productId!, employeeId: dispatch.technicianId, quantity: Number(line.quantity) },
+            { productId: line.productId!, employeeId: dispatch.technicianId, quantity: Number(line.quantity), warehouseId: dispatch.warehouseId },
             userId,
           );
         }
@@ -278,7 +278,7 @@ export class DispatchService {
         } else {
           await this.consumableStockService.devolverAlmacenWithManager(
             manager,
-            { productId: line.productId!, employeeId: dispatch.technicianId, quantity: Number(line.quantity) },
+            { productId: line.productId!, employeeId: dispatch.technicianId, quantity: Number(line.quantity), warehouseId: dispatch.warehouseId },
             userId,
           );
         }

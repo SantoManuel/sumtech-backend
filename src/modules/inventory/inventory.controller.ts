@@ -100,6 +100,12 @@ export class InventoryController {
     return this.inventoryService.findProductById(id);
   }
 
+  @Get('products/:id/warehouse-stock')
+  @Roles(...CATALOG_READ_ROLES)
+  async getProductWarehouseStock(@Param('id') id: string) {
+    return this.inventoryService.getProductWarehouseStock(id);
+  }
+
   // ---------- Búsqueda unificada (escaneo rápido) ----------
 
   @Get('lookup')
