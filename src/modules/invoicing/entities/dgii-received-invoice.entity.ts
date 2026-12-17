@@ -1,5 +1,14 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index } from 'typeorm';
 
+/**
+ * Facturas e-CF recibidas de la DGII (trazabilidad fiscal B2B/B2C). `rncEmisor`
+ * es texto libre, sin FK hacia `inv.suppliers` (SupplierEntity) -- es
+ * deliberado: este registro vive aquí por su RNC emisor tal como lo reporta
+ * la DGII, mientras que el catálogo de proveedores de inventario es un
+ * dominio operativo aparte ("a quién le compro material"). El mismo
+ * proveedor real puede existir como dos registros sin relación entre sí;
+ * cruzarlos por RNC es una decisión de negocio pendiente, no un bug.
+ */
 @Entity('dgii_received_invoices')
 export class DgiiReceivedInvoice {
   @PrimaryGeneratedColumn('uuid')

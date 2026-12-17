@@ -1,5 +1,15 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
 
+/**
+ * Catálogo operativo de proveedores de inventario (de quién se compra
+ * material/equipo). Deliberadamente SEPARADO del RNC emisor que aparece en
+ * las facturas e-CF recibidas (`DgiiReceivedInvoice.rncEmisor`, texto libre
+ * sin FK hacia acá) -- son dos dominios distintos: este es "a quién le
+ * compro" (catálogo operativo), el otro es "qué RNC emitió esta factura
+ * fiscal" (trazabilidad DGII). Cruzarlos (detectar que el mismo proveedor
+ * real tiene ambos registros) es una decisión de negocio pendiente, no un
+ * descuido -- no asumir que deberían fusionarse sin que alguien lo pida.
+ */
 @Entity({ schema: 'inv', name: 'suppliers' })
 export class SupplierEntity {
   @PrimaryGeneratedColumn('uuid')
