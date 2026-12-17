@@ -3,7 +3,6 @@ import { SerialNumberEntity } from './serial-number.entity';
 import { StockMovementEntity } from './stock-movement.entity';
 import { CategoryEntity } from './category.entity';
 import { SupplierEntity } from './supplier.entity';
-import { WarehouseEntity } from './warehouse.entity';
 
 @Entity({ schema: 'inv', name: 'products' })
 export class ProductEntity {
@@ -29,13 +28,6 @@ export class ProductEntity {
   @ManyToOne(() => SupplierEntity, { nullable: true })
   @JoinColumn({ name: 'supplier_id' })
   supplier?: SupplierEntity;
-
-  @Column({ name: 'default_warehouse_id', type: 'uuid', nullable: true })
-  defaultWarehouseId?: string;
-
-  @ManyToOne(() => WarehouseEntity, { nullable: true })
-  @JoinColumn({ name: 'default_warehouse_id' })
-  defaultWarehouse?: WarehouseEntity;
 
   @Column({ type: 'varchar', length: 50 })
   brand: string;

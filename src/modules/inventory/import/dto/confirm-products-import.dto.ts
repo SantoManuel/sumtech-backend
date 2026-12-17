@@ -48,10 +48,6 @@ export class ProductImportRowDto {
 
   @IsOptional()
   @IsString()
-  almacen?: string;
-
-  @IsOptional()
-  @IsString()
   requiereSerial?: string;
 
   @IsOptional()
@@ -63,7 +59,7 @@ export class ProductImportRowDto {
  * Confirma la importación de catálogo. Es intencionalmente STATELESS (no hay
  * un batchId persistido en servidor): el frontend reenvía las filas tal cual
  * las devolvió `analyze()` (el usuario pudo haber editado/descartado algunas),
- * más las decisiones de mapeo manual para categorías/proveedores/almacenes que
+ * más las decisiones de mapeo manual para categorías/proveedores que
  * `analyze()` reportó como no reconocidos.
  */
 export class ConfirmProductsImportDto {
@@ -85,8 +81,4 @@ export class ConfirmProductsImportDto {
   @IsOptional()
   @IsObject()
   supplierMappings?: Record<string, string>;
-
-  @IsOptional()
-  @IsObject()
-  warehouseMappings?: Record<string, string>;
 }

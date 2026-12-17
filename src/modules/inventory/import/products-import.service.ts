@@ -4,7 +4,6 @@ import { In, Repository } from 'typeorm';
 import { ProductEntity } from '../entities/product.entity';
 import { CategoryEntity } from '../entities/category.entity';
 import { SupplierEntity } from '../entities/supplier.entity';
-import { WarehouseEntity } from '../entities/warehouse.entity';
 import { InventoryService } from '../inventory.service';
 import { CreateProductDto } from '../dto/create-product.dto';
 import { ConfirmProductsImportDto, ProductImportRowDto } from './dto/confirm-products-import.dto';
@@ -50,10 +49,6 @@ const HEADER_FIELD_MAP: Record<string, ProductImportField> = {
   'stock minimo': 'stockMinimo',
   'cantidad minima': 'stockMinimo',
   'stock de seguridad': 'stockMinimo',
-  almacen: 'almacen',
-  'almacen por defecto': 'almacen',
-  'almacen default': 'almacen',
-  'almacen destino': 'almacen',
   'requiere serial': 'requiereSerial',
   'requiere numero de serie': 'requiereSerial',
   serializado: 'requiereSerial',
@@ -85,8 +80,6 @@ export class ProductsImportService {
     private readonly categoryRepository: Repository<CategoryEntity>,
     @InjectRepository(SupplierEntity)
     private readonly supplierRepository: Repository<SupplierEntity>,
-    @InjectRepository(WarehouseEntity)
-    private readonly warehouseRepository: Repository<WarehouseEntity>,
     private readonly inventoryService: InventoryService,
   ) {}
 
@@ -102,19 +95,16 @@ export class ProductsImportService {
       MIN_RECOGNIZED_HEADERS,
     );
 
-    const [categories, suppliers, warehouses] = await Promise.all([
+    const [categories, suppliers] = await Promise.all([
       this.categoryRepository.find({ where: { isActive: true } }),
       this.supplierRepository.find({ where: { isActive: true } }),
-      this.warehouseRepository.find({ where: { isActive: true } }),
     ]);
 
     const categoryIndex = buildNameIndex(categories.map((c) => ({ id: c.id, names: [c.name] })));
     const supplierIndex = buildNameIndex(suppliers.map((s) => ({ id: s.id, names: [s.businessName, s.tradeName] })));
-    const warehouseIndex = buildNameIndex(warehouses.map((w) => ({ id: w.id, names: [w.name] })));
 
     const unresolvedCategories = new Set<string>();
     const unresolvedSuppliers = new Set<string>();
-    const unresolvedWarehouses = new Set<string>();
 
     const rows: ProductImportRowAnalysis[] = (parseResult.rows as ProductImportParsedRow[]).map((row) => {
       const errors: string[] = [];
@@ -124,7 +114,6 @@ export class ProductsImportService {
       const modelo = (row.modelo || '').trim();
       const categoriaText = (row.categoria || '').trim();
       const proveedorText = (row.proveedor || '').trim();
-      const almacenText = (row.almacen || '').trim();
 
       if (!nombre) errors.push('Falta el nombre del producto');
       if (!sku) errors.push('Falta el SKU/código');
@@ -138,10 +127,7 @@ export class ProductsImportService {
       const supplierResolved = !proveedorText || supplierIndex.has(normalizeHeader(proveedorText));
       if (proveedorText && !supplierResolved) unresolvedSuppliers.add(proveedorText);
 
-      const warehouseResolved = !almacenText || warehouseIndex.has(normalizeHeader(almacenText));
-      if (almacenText && !warehouseResolved) unresolvedWarehouses.add(almacenText);
-
-      return { row, errors, categoryResolved, supplierResolved, warehouseResolved };
+      return { row, errors, categoryResolved, supplierResolved };
     });
 
     // SKU duplicado dentro del mismo archivo.
@@ -184,10 +170,8 @@ export class ProductsImportService {
       rows,
       unresolvedCategories: [...unresolvedCategories],
       unresolvedSuppliers: [...unresolvedSuppliers],
-      unresolvedWarehouses: [...unresolvedWarehouses],
       existingCategories: categories.map((c) => ({ id: c.id, name: c.name })),
       existingSuppliers: suppliers.map((s) => ({ id: s.id, name: s.tradeName || s.businessName })),
-      existingWarehouses: warehouses.map((w) => ({ id: w.id, name: w.name })),
     };
   }
 
@@ -196,14 +180,12 @@ export class ProductsImportService {
       throw new BadRequestException('No hay filas para importar.');
     }
 
-    const [categories, suppliers, warehouses] = await Promise.all([
+    const [categories, suppliers] = await Promise.all([
       this.categoryRepository.find(),
       this.supplierRepository.find(),
-      this.warehouseRepository.find(),
     ]);
     const categoryIndex = buildNameIndex(categories.map((c) => ({ id: c.id, names: [c.name] })));
     const supplierIndex = buildNameIndex(suppliers.map((s) => ({ id: s.id, names: [s.businessName, s.tradeName] })));
-    const warehouseIndex = buildNameIndex(warehouses.map((w) => ({ id: w.id, names: [w.name] })));
 
     const results: ProductImportRowResult[] = [];
     let created = 0;
@@ -211,7 +193,7 @@ export class ProductsImportService {
     let failed = 0;
 
     for (const row of dto.rows) {
-      const result = await this.importOneRow(row, dto, categoryIndex, supplierIndex, warehouseIndex);
+      const result = await this.importOneRow(row, dto, categoryIndex, supplierIndex);
       results.push(result);
       if (result.status === 'created') created++;
       else if (result.status === 'skipped') skipped++;
@@ -226,7 +208,6 @@ export class ProductsImportService {
     dto: ConfirmProductsImportDto,
     categoryIndex: Map<string, string>,
     supplierIndex: Map<string, string>,
-    warehouseIndex: Map<string, string>,
   ): Promise<ProductImportRowResult> {
     const nombre = (row.nombre || '').trim();
     const sku = (row.sku || '').trim();
@@ -254,15 +235,11 @@ export class ProductsImportService {
     const proveedorText = (row.proveedor || '').trim();
     const supplierId = proveedorText ? this.resolveMapping(proveedorText, dto.supplierMappings, supplierIndex) : undefined;
 
-    const almacenText = (row.almacen || '').trim();
-    const defaultWarehouseId = almacenText ? this.resolveMapping(almacenText, dto.warehouseMappings, warehouseIndex) : undefined;
-
     const createDto: CreateProductDto = {
       sku,
       name: nombre,
       categoryId,
       supplierId,
-      defaultWarehouseId,
       brand: marca,
       model: modelo,
       unitOfMeasure: (row.unidadMedida || '').trim() || undefined,

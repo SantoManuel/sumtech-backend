@@ -17,10 +17,6 @@ export class CreateProductDto {
   @IsUUID('4', { message: 'supplierId debe ser un UUID válido' })
   supplierId?: string;
 
-  @IsOptional()
-  @IsUUID('4', { message: 'defaultWarehouseId debe ser un UUID válido' })
-  defaultWarehouseId?: string;
-
   @IsNotEmpty({ message: 'La marca o fabricante es obligatorio' })
   @IsString()
   brand: string;
@@ -93,10 +89,6 @@ export class UpdateProductDto {
   @IsOptional()
   @IsUUID('4', { message: 'supplierId debe ser un UUID válido' })
   supplierId?: string;
-
-  @IsOptional()
-  @IsUUID('4', { message: 'defaultWarehouseId debe ser un UUID válido' })
-  defaultWarehouseId?: string;
 
   @IsOptional()
   @IsString()

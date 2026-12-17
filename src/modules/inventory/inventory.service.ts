@@ -53,7 +53,6 @@ export class InventoryService {
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.category', 'category')
       .leftJoinAndSelect('p.supplier', 'supplier')
-      .leftJoinAndSelect('p.defaultWarehouse', 'defaultWarehouse')
       .skip(skip)
       .take(limit);
 
@@ -98,7 +97,7 @@ export class InventoryService {
   async findProductById(id: string): Promise<ProductEntity> {
     const prod = await this.productRepository.findOne({
       where: { id },
-      relations: ['serials', 'category', 'supplier', 'defaultWarehouse'],
+      relations: ['serials', 'category', 'supplier'],
     });
     if (!prod) {
       throw new NotFoundException(`Producto con ID ${id} no encontrado`);
@@ -177,11 +176,11 @@ export class InventoryService {
   }
 
   /**
-   * Para productos a granel, descuenta automáticamente del almacén por
-   * defecto del producto (`defaultWarehouseId`, o el almacén activo más
-   * antiguo si no tiene uno asignado) -- el punto de venta nunca pide elegir
-   * almacén. Los productos serializados siguen ajustando solo el agregado:
-   * la unidad específica se reserva/asigna en otro paso, no acá.
+   * Para productos a granel, descuenta automáticamente del almacén activo
+   * más antiguo (`resolveWarehouse` sin almacén explícito) -- el punto de
+   * venta nunca pide elegir almacén. Los productos serializados siguen
+   * ajustando solo el agregado: la unidad específica se reserva/asigna en
+   * otro paso, no acá.
    */
   async reserveStockForSale(items: { productId: string; quantity: number }[], queryRunner?: QueryRunner): Promise<void> {
     const manager = queryRunner ? queryRunner.manager : this.dataSource.manager;
@@ -200,7 +199,7 @@ export class InventoryService {
         prod.stockCurrent -= item.quantity;
         await productRepo.save(prod);
       } else {
-        const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity), prod.defaultWarehouseId);
+        const warehouse = await resolveWarehouse(manager.getRepository(WarehouseEntity));
         await adjustProductWarehouseStock(manager, prod.id, warehouse.id, -item.quantity);
       }
     }
@@ -423,7 +422,7 @@ export class InventoryService {
 
     const equipment = await this.serialRepository.findOne({
       where: [{ serialNumber: trimmed }, { macAddress: trimmed }],
-      relations: ['product', 'product.category', 'product.supplier', 'product.defaultWarehouse'],
+      relations: ['product', 'product.category', 'product.supplier'],
     });
     if (equipment) {
       return { type: 'EQUIPMENT', equipment };
@@ -431,7 +430,7 @@ export class InventoryService {
 
     const product = await this.productRepository.findOne({
       where: [{ sku: trimmed }, { barcode: trimmed }, { manufacturerCode: trimmed }],
-      relations: ['category', 'supplier', 'defaultWarehouse'],
+      relations: ['category', 'supplier'],
     });
     if (product) {
       return { type: 'PRODUCT', product };

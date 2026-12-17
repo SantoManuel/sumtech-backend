@@ -9,7 +9,6 @@ export type ProductImportField =
   | 'precioVenta'
   | 'unidadMedida'
   | 'stockMinimo'
-  | 'almacen'
   | 'requiereSerial'
   | 'descripcion';
 
@@ -29,7 +28,6 @@ export interface ProductImportRowAnalysis {
   errors: string[];
   categoryResolved: boolean;
   supplierResolved: boolean;
-  warehouseResolved: boolean;
 }
 
 export interface ProductsImportAnalysisResult {
@@ -41,10 +39,8 @@ export interface ProductsImportAnalysisResult {
   /** Nombres de categoría que aparecen en el archivo pero no calzan con ninguna categoría existente. */
   unresolvedCategories: string[];
   unresolvedSuppliers: string[];
-  unresolvedWarehouses: string[];
   existingCategories: CatalogOption[];
   existingSuppliers: CatalogOption[];
-  existingWarehouses: CatalogOption[];
 }
 
 export interface ProductImportRowResult {

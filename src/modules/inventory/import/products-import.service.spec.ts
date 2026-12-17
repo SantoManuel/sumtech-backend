@@ -6,23 +6,20 @@ describe('ProductsImportService', () => {
   let productRepository: any;
   let categoryRepository: any;
   let supplierRepository: any;
-  let warehouseRepository: any;
   let inventoryService: any;
 
   const categories = [{ id: 'cat-onu', name: 'ONU', isActive: true }, { id: 'cat-router', name: 'Router', isActive: true }];
   const suppliers = [{ id: 'sup-huawei', businessName: 'Huawei Dominicana SRL', tradeName: 'Huawei RD', isActive: true }];
-  const warehouses = [{ id: 'wh-central', name: 'Almacén Central', isActive: true }];
 
   beforeEach(() => {
     productRepository = { find: jest.fn().mockResolvedValue([]) };
     categoryRepository = { find: jest.fn().mockResolvedValue(categories) };
     supplierRepository = { find: jest.fn().mockResolvedValue(suppliers) };
-    warehouseRepository = { find: jest.fn().mockResolvedValue(warehouses) };
     inventoryService = {
       createProduct: jest.fn().mockImplementation((dto) => Promise.resolve({ id: `prod-${dto.sku}`, ...dto })),
     };
 
-    service = new ProductsImportService(productRepository, categoryRepository, supplierRepository, warehouseRepository, inventoryService);
+    service = new ProductsImportService(productRepository, categoryRepository, supplierRepository, inventoryService);
   });
 
   function buildFile(content: string): Express.Multer.File {
@@ -38,10 +35,10 @@ describe('ProductsImportService', () => {
       await expect(service.analyze({ buffer: Buffer.alloc(0), originalname: 'vacio.csv' } as any)).rejects.toThrow(BadRequestException);
     });
 
-    it('reconoce columnas por nombre y resuelve categoría/proveedor/almacén existentes', async () => {
+    it('reconoce columnas por nombre y resuelve categoría/proveedor existentes', async () => {
       const file = buildFile(
-        'Nombre,SKU,Categoria,Proveedor,Marca,Modelo,Precio Costo,Almacen\n' +
-          'ONU GPON XYZ,ONU-100,ONU,Huawei RD,Huawei,HG8145V5,1500.00,Almacén Central',
+        'Nombre,SKU,Categoria,Proveedor,Marca,Modelo,Precio Costo\n' +
+          'ONU GPON XYZ,ONU-100,ONU,Huawei RD,Huawei,HG8145V5,1500.00',
       );
 
       const result = await service.analyze(file);
@@ -51,7 +48,6 @@ describe('ProductsImportService', () => {
       expect(result.invalidRowsCount).toBe(0);
       expect(result.rows[0].categoryResolved).toBe(true);
       expect(result.rows[0].supplierResolved).toBe(true);
-      expect(result.rows[0].warehouseResolved).toBe(true);
       expect(result.rows[0].errors).toEqual([]);
       expect(result.existingCategories).toEqual([{ id: 'cat-onu', name: 'ONU' }, { id: 'cat-router', name: 'Router' }]);
     });
@@ -136,7 +132,6 @@ describe('ProductsImportService', () => {
             marca: 'Huawei',
             modelo: 'HG8145V5',
             precioCosto: '1,500.00',
-            almacen: 'Almacén Central',
             requiereSerial: 'Si',
           },
         ],
@@ -151,7 +146,6 @@ describe('ProductsImportService', () => {
           name: 'ONU GPON XYZ',
           categoryId: 'cat-onu',
           supplierId: 'sup-huawei',
-          defaultWarehouseId: 'wh-central',
           brand: 'Huawei',
           model: 'HG8145V5',
           costPrice: 1500,
