@@ -7,6 +7,7 @@ import { DispatchLineEntity } from '../entities/dispatch-line.entity';
 import { SerialNumberEntity } from '../entities/serial-number.entity';
 import { ProductEntity } from '../entities/product.entity';
 import { WarehouseEntity } from '../entities/warehouse.entity';
+import { WarehouseStockEntity } from '../entities/warehouse-stock.entity';
 import { EquipmentLocationType } from '../enums/equipment.enums';
 import { DispatchStatus, DispatchLineType } from '../enums/dispatch.enums';
 import { CreateDispatchDto, UpdateDispatchDto, AddDispatchLineDto, RespondDispatchDto, FilterDispatchDto } from '../dto/dispatch.dto';
@@ -173,6 +174,34 @@ export class DispatchService {
       }
       if (product.requiresSerial) {
         throw new BadRequestException(`El producto "${product.name}" requiere seriales; agréguelo como línea EQUIPMENT`);
+      }
+
+      // Valida disponibilidad ya al agregar la línea, no solo al confirmar
+      // el despacho completo -- antes el operador podía armar un manifiesto
+      // de 15 líneas y enterarse de la falta de stock en la línea 3 recién
+      // al confirmar, revirtiendo todo. Descuenta lo que otras líneas de
+      // ESTE MISMO despacho (todavía en borrador, sin descontar de verdad)
+      // ya están reclamando del mismo producto.
+      const stockRow = await manager
+        .getRepository(WarehouseStockEntity)
+        .findOneBy({ productId: dto.productId, warehouseId: dispatch.warehouseId });
+      const availableNow = stockRow ? Number(stockRow.quantity) : 0;
+
+      const alreadyQueued = await manager
+        .getRepository(DispatchLineEntity)
+        .createQueryBuilder('l')
+        .select('COALESCE(SUM(l.quantity), 0)', 'total')
+        .where('l.dispatchId = :dispatchId', { dispatchId })
+        .andWhere('l.productId = :productId', { productId: dto.productId })
+        .getRawOne();
+      const alreadyQueuedQuantity = Number(alreadyQueued?.total || 0);
+
+      if (availableNow < alreadyQueuedQuantity + dto.quantity) {
+        throw new BadRequestException(
+          `Stock insuficiente de "${product.name}" en el almacén del despacho. Disponible: ${availableNow}` +
+            (alreadyQueuedQuantity > 0 ? ` (${alreadyQueuedQuantity} ya reservado en otras líneas de este despacho)` : '') +
+            `, solicitado: ${dto.quantity}`,
+        );
       }
 
       return manager.getRepository(DispatchLineEntity).save(

@@ -5,6 +5,7 @@ import { DispatchLineEntity } from '../entities/dispatch-line.entity';
 import { SerialNumberEntity } from '../entities/serial-number.entity';
 import { ProductEntity } from '../entities/product.entity';
 import { WarehouseEntity } from '../entities/warehouse.entity';
+import { WarehouseStockEntity } from '../entities/warehouse-stock.entity';
 import { DispatchStatus, DispatchLineType } from '../enums/dispatch.enums';
 import { EquipmentLocationType } from '../enums/equipment.enums';
 
@@ -13,14 +14,26 @@ function buildManagerMock(overrides: {
   lineRepo?: any;
   serialRepo?: any;
   productRepo?: any;
+  warehouseStockRepo?: any;
 }) {
   const repoMap = new Map<any, any>([
     [DispatchEntity, overrides.dispatchRepo],
     [DispatchLineEntity, overrides.lineRepo],
     [SerialNumberEntity, overrides.serialRepo],
     [ProductEntity, overrides.productRepo],
+    [WarehouseStockEntity, overrides.warehouseStockRepo],
   ]);
   return { getRepository: jest.fn((entity: any) => repoMap.get(entity)) };
+}
+
+/** Línea de repositorio para el chequeo de "ya reservado por otras líneas de este despacho" dentro de addLine. */
+function queuedQuantityQueryBuilder(total: number) {
+  return {
+    select: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getRawOne: jest.fn().mockResolvedValue({ total: String(total) }),
+  };
 }
 
 describe('DispatchService', () => {
@@ -168,6 +181,53 @@ describe('DispatchService', () => {
       await expect(
         service.addLine('d1', { lineType: DispatchLineType.CONSUMABLE, productId: 'p1', quantity: 5 }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza una línea de consumible si no hay stock suficiente en el almacén del despacho', async () => {
+      const manager = buildManagerMock({
+        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT, warehouseId: 'w1' }) },
+        productRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'p1', name: 'Conector SC/APC', requiresSerial: false }) },
+        warehouseStockRepo: { findOneBy: jest.fn().mockResolvedValue({ productId: 'p1', warehouseId: 'w1', quantity: 10 }) },
+        lineRepo: { createQueryBuilder: jest.fn(() => queuedQuantityQueryBuilder(0)) },
+      });
+      withTransaction(manager);
+
+      await expect(
+        service.addLine('d1', { lineType: DispatchLineType.CONSUMABLE, productId: 'p1', quantity: 15 }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('descuenta lo ya reservado por otras líneas del mismo despacho antes de aceptar una nueva', async () => {
+      const manager = buildManagerMock({
+        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT, warehouseId: 'w1' }) },
+        productRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'p1', name: 'Conector SC/APC', requiresSerial: false }) },
+        warehouseStockRepo: { findOneBy: jest.fn().mockResolvedValue({ productId: 'p1', warehouseId: 'w1', quantity: 10 }) },
+        // Ya hay 8 reservadas en otra línea de este mismo despacho; pedir 3 más excede las 10 disponibles.
+        lineRepo: { createQueryBuilder: jest.fn(() => queuedQuantityQueryBuilder(8)) },
+      });
+      withTransaction(manager);
+
+      await expect(
+        service.addLine('d1', { lineType: DispatchLineType.CONSUMABLE, productId: 'p1', quantity: 3 }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('agrega una línea de consumible válida cuando hay stock suficiente', async () => {
+      const manager = buildManagerMock({
+        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT, warehouseId: 'w1' }) },
+        productRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'p1', name: 'Conector SC/APC', requiresSerial: false }) },
+        warehouseStockRepo: { findOneBy: jest.fn().mockResolvedValue({ productId: 'p1', warehouseId: 'w1', quantity: 10 }) },
+        lineRepo: {
+          createQueryBuilder: jest.fn(() => queuedQuantityQueryBuilder(2)),
+          create: jest.fn((e: any) => e),
+          save: jest.fn((e: any) => Promise.resolve(e)),
+        },
+      });
+      withTransaction(manager);
+
+      const result = await service.addLine('d1', { lineType: DispatchLineType.CONSUMABLE, productId: 'p1', quantity: 5 });
+      expect(result.lineType).toBe(DispatchLineType.CONSUMABLE);
+      expect(result.quantity).toBe(5);
     });
   });
 
