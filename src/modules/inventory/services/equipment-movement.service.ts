@@ -614,8 +614,13 @@ export class EquipmentMovementService {
     if (filter.supplierId) query.andWhere('supplier.id = :supplierId', { supplierId: filter.supplierId });
     if (filter.sku) query.andWhere('product.sku = :sku', { sku: filter.sku });
     if (filter.search) {
+      // Incluye cliente (nombre/cédula-RNC) y técnico (usuario) para poder
+      // encontrar "qué equipo tiene instalado Fulano" o "qué equipo carga el
+      // técnico Mengano" desde el mismo buscador, sin un selector aparte --
+      // a diferencia de almacenes/categorías/proveedores, la lista de
+      // clientes no cabe razonablemente en un <select>.
       query.andWhere(
-        '(s.serialNumber ILIKE :search OR s.macAddress ILIKE :search OR product.name ILIKE :search OR product.model ILIKE :search OR product.brand ILIKE :search OR product.sku ILIKE :search OR product.barcode ILIKE :search)',
+        '(s.serialNumber ILIKE :search OR s.macAddress ILIKE :search OR product.name ILIKE :search OR product.model ILIKE :search OR product.brand ILIKE :search OR product.sku ILIKE :search OR product.barcode ILIKE :search OR client.name ILIKE :search OR client.docNumber ILIKE :search OR employeeUser.username ILIKE :search)',
         {
           search: `%${filter.search}%`,
         },

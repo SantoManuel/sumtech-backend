@@ -742,7 +742,7 @@ describe('EquipmentMovementService', () => {
       expect(qb.take).toHaveBeenCalledWith(15);
       expect(qb.andWhere).toHaveBeenCalledWith('s.productId = :productId', { productId: 'prod-uuid-1' });
       expect(qb.andWhere).toHaveBeenCalledWith(
-        '(s.serialNumber ILIKE :search OR s.macAddress ILIKE :search OR product.name ILIKE :search OR product.model ILIKE :search OR product.brand ILIKE :search OR product.sku ILIKE :search OR product.barcode ILIKE :search)',
+        '(s.serialNumber ILIKE :search OR s.macAddress ILIKE :search OR product.name ILIKE :search OR product.model ILIKE :search OR product.brand ILIKE :search OR product.sku ILIKE :search OR product.barcode ILIKE :search OR client.name ILIKE :search OR client.docNumber ILIKE :search OR employeeUser.username ILIKE :search)',
         { search: '%HG8145%' },
       );
       expect(result).toEqual({
