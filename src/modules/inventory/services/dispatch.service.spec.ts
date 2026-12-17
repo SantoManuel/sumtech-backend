@@ -124,7 +124,21 @@ describe('DispatchService', () => {
       );
     });
 
-    it('agrega una línea de equipo válida', async () => {
+    it('rechaza una línea de equipo que está en un almacén distinto al del despacho', async () => {
+      const manager = buildManagerMock({
+        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT, warehouseId: 'w1' }) },
+        serialRepo: {
+          findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', locationType: EquipmentLocationType.WAREHOUSE, currentWarehouseId: 'w2' }),
+        },
+      });
+      withTransaction(manager);
+
+      await expect(service.addLine('d1', { lineType: DispatchLineType.EQUIPMENT, equipmentItemId: 'eq1' })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('agrega una línea de equipo válida (mismo almacén que el despacho)', async () => {
       const qb: any = {
         innerJoin: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
@@ -132,8 +146,10 @@ describe('DispatchService', () => {
         getOne: jest.fn().mockResolvedValue(null),
       };
       const manager = buildManagerMock({
-        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT }) },
-        serialRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', locationType: EquipmentLocationType.WAREHOUSE }) },
+        dispatchRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'd1', status: DispatchStatus.DRAFT, warehouseId: 'w1' }) },
+        serialRepo: {
+          findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', locationType: EquipmentLocationType.WAREHOUSE, currentWarehouseId: 'w1' }),
+        },
         lineRepo: { createQueryBuilder: jest.fn(() => qb), create: jest.fn((e) => e), save: jest.fn((e) => Promise.resolve(e)) },
       });
       withTransaction(manager);
@@ -178,6 +194,7 @@ describe('DispatchService', () => {
           save: jest.fn((e) => Promise.resolve(e)),
         },
         lineRepo: { find: jest.fn().mockResolvedValue(lines) },
+        serialRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', currentWarehouseId: 'w1' }) },
       });
       withTransaction(manager);
 
@@ -207,10 +224,27 @@ describe('DispatchService', () => {
       const manager = buildManagerMock({
         dispatchRepo: { findOne: jest.fn().mockResolvedValue(dispatch), save: saveSpy },
         lineRepo: { find: jest.fn().mockResolvedValue(lines) },
+        serialRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', currentWarehouseId: 'w1' }) },
       });
       withTransaction(manager);
 
       await expect(service.confirmDispatch('d1', 'user-1')).rejects.toThrow(BadRequestException);
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    it('rechaza confirmar si un equipo de la línea ya se transfirió a otro almacén tras agregarse al borrador', async () => {
+      const dispatch: any = { id: 'd1', status: DispatchStatus.DRAFT, technicianId: 'tech-1', warehouseId: 'w1' };
+      const lines = [{ lineType: DispatchLineType.EQUIPMENT, equipmentItemId: 'eq1' }];
+      const saveSpy = jest.fn((e: any) => Promise.resolve(e));
+      const manager = buildManagerMock({
+        dispatchRepo: { findOne: jest.fn().mockResolvedValue(dispatch), save: saveSpy },
+        lineRepo: { find: jest.fn().mockResolvedValue(lines) },
+        serialRepo: { findOneBy: jest.fn().mockResolvedValue({ id: 'eq1', currentWarehouseId: 'w2' }) },
+      });
+      withTransaction(manager);
+
+      await expect(service.confirmDispatch('d1', 'user-1')).rejects.toThrow(BadRequestException);
+      expect(equipmentMovementService.asignarATecnicoWithManager).not.toHaveBeenCalled();
       expect(saveSpy).not.toHaveBeenCalled();
     });
   });

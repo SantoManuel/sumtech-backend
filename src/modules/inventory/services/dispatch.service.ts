@@ -138,6 +138,11 @@ export class DispatchService {
             `El equipo debe estar en almacén para poder despacharse (estado actual: ${equipment.locationType})`,
           );
         }
+        if (equipment.currentWarehouseId !== dispatch.warehouseId) {
+          throw new BadRequestException(
+            'El equipo está físicamente en un almacén distinto al declarado para este despacho; solo se puede agregar equipo que esté en ese mismo almacén',
+          );
+        }
 
         const alreadyDrafted = await manager
           .getRepository(DispatchLineEntity)
@@ -221,6 +226,22 @@ export class DispatchService {
 
       for (const line of lines) {
         if (line.lineType === DispatchLineType.EQUIPMENT) {
+          // Re-validar el almacén real del equipo al momento de confirmar, no
+          // solo al agregarlo: pudo haberse transferido a otro almacén
+          // mientras el despacho seguía en borrador (ver EquipmentMovementService
+          // .transferirAlmacen). Sin este chequeo, el despacho ejecutaría la
+          // salida igual y, si luego se rechaza, devolvería el equipo al
+          // almacén declarado del despacho en vez de a su origen real.
+          const equipment = await manager.getRepository(SerialNumberEntity).findOneBy({ id: line.equipmentItemId! });
+          if (!equipment) {
+            throw new NotFoundException(`Equipo ${line.equipmentItemId} no encontrado`);
+          }
+          if (equipment.currentWarehouseId !== dispatch.warehouseId) {
+            throw new BadRequestException(
+              'Un equipo de este despacho ya no está en el almacén declarado (se transfirió a otro almacén después de agregarlo) -- quítelo y agréguelo de nuevo',
+            );
+          }
+
           await this.equipmentMovementService.asignarATecnicoWithManager(
             manager,
             line.equipmentItemId!,
