@@ -263,3 +263,58 @@ describe('InventoryService.findAllProducts', () => {
 });
 
 
+
+describe('InventoryService.findBulkStock', () => {
+  let warehouseStockRepository: any;
+  let service: InventoryService;
+  let qb: any;
+
+  beforeEach(() => {
+    qb = {
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      skip: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      getManyAndCount: jest.fn().mockResolvedValue([[{ id: 'ws-1' }], 1]),
+    };
+    warehouseStockRepository = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+
+    service = new InventoryService(
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      warehouseStockRepository,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  it('siempre filtra por quantity > 0 y pagina el resultado', async () => {
+    const result = await service.findBulkStock({ page: 1, limit: 10 } as any);
+    expect(qb.where).toHaveBeenCalledWith('ws.quantity > 0');
+    expect(result).toEqual({ data: [{ id: 'ws-1' }], total: 1, page: 1, limit: 10, totalPages: 1 });
+  });
+
+  it('aplica el filtro de almacén cuando se indica warehouseId', async () => {
+    await service.findBulkStock({ warehouseId: 'w1' } as any);
+    expect(qb.andWhere).toHaveBeenCalledWith('ws.warehouseId = :warehouseId', { warehouseId: 'w1' });
+  });
+
+  it('aplica categoría, proveedor, sku y búsqueda cuando se indican', async () => {
+    await service.findBulkStock({ categoryId: 'c1', supplierId: 's1', sku: 'SKU-1', search: 'fusion' } as any);
+    expect(qb.andWhere).toHaveBeenCalledWith('category.id = :categoryId', { categoryId: 'c1' });
+    expect(qb.andWhere).toHaveBeenCalledWith('supplier.id = :supplierId', { supplierId: 's1' });
+    expect(qb.andWhere).toHaveBeenCalledWith('product.sku = :sku', { sku: 'SKU-1' });
+    expect(qb.andWhere).toHaveBeenCalledWith(
+      '(product.name ILIKE :search OR product.sku ILIKE :search OR product.brand ILIKE :search OR product.model ILIKE :search OR product.barcode ILIKE :search)',
+      { search: '%fusion%' },
+    );
+  });
+});

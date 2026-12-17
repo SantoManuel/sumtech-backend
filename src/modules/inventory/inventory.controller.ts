@@ -11,7 +11,7 @@ import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
 import { RecordMovementDto } from './dto/record-movement.dto';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { CreateDispatchDto, UpdateDispatchDto, AddDispatchLineDto, RespondDispatchDto, FilterDispatchDto } from './dto/dispatch.dto';
-import { FilterProductDto, FilterSerialDto } from './dto/filter-inventory.dto';
+import { FilterProductDto, FilterSerialDto, FilterBulkStockDto } from './dto/filter-inventory.dto';
 import { ExportEquipmentDto } from './dto/export-equipment.dto';
 import { InventoryExportService } from './services/inventory-export.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
@@ -239,6 +239,13 @@ export class InventoryController {
       filterDto.employeeId = currentEmployeeId;
     }
     return this.equipmentMovementService.findEquipment(filterDto);
+  }
+
+  /** Contraparte de `findEquipment` para material a granel (sin serial/MAC): mismo filtro, otra tabla de origen. */
+  @Get('bulk-stock')
+  @Roles(...READ_ROLES)
+  async findBulkStock(@Query() filterDto: FilterBulkStockDto) {
+    return this.inventoryService.findBulkStock(filterDto);
   }
 
   // Debe declararse antes de 'equipment/:id' — mismo motivo que ClientsController.

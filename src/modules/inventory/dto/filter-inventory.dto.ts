@@ -67,3 +67,22 @@ export class FilterSerialDto extends PaginationDto {
   @IsUUID('4')
   supplierId?: string;
 }
+
+/** Filtro para el listado de material a granel por almacén (ver inv.warehouse_stock). */
+export class FilterBulkStockDto extends PaginationDto {
+  @IsOptional()
+  @IsUUID('4')
+  warehouseId?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  categoryId?: string;
+
+  @IsOptional()
+  @IsUUID('4')
+  supplierId?: string;
+
+  @IsOptional()
+  @IsString()
+  sku?: string;
+}

@@ -16,7 +16,7 @@ import { CreateWarehouseDto, UpdateWarehouseDto } from './dto/create-warehouse.d
 import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
 import { RecordMovementDto } from './dto/record-movement.dto';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
-import { FilterProductDto } from './dto/filter-inventory.dto';
+import { FilterProductDto, FilterBulkStockDto } from './dto/filter-inventory.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { EquipmentMovementService } from './services/equipment-movement.service';
 import { adjustProductWarehouseStock, resolveWarehouse } from './services/warehouse-stock.util';
@@ -112,6 +112,46 @@ export class InventoryService {
       relations: ['warehouse'],
       order: { quantity: 'DESC' },
     });
+  }
+
+  /**
+   * Listado filtrable de TODO el material a granel con existencia real (>0)
+   * en algún almacén -- la contraparte de `findEquipment` (equipo serializado)
+   * para que "Trazabilidad de Equipos" pueda mostrar también lo que no tiene
+   * serial/MAC en vez de limitarse a equipo individual.
+   */
+  async findBulkStock(filter: FilterBulkStockDto) {
+    const page = filter.page || 1;
+    const limit = filter.limit || 10;
+    const skip = (page - 1) * limit;
+
+    const query = this.warehouseStockRepository
+      .createQueryBuilder('ws')
+      .leftJoinAndSelect('ws.product', 'product')
+      .leftJoinAndSelect('product.category', 'category')
+      .leftJoinAndSelect('product.supplier', 'supplier')
+      .leftJoinAndSelect('ws.warehouse', 'warehouse')
+      .where('ws.quantity > 0');
+
+    if (filter.warehouseId) query.andWhere('ws.warehouseId = :warehouseId', { warehouseId: filter.warehouseId });
+    if (filter.categoryId) query.andWhere('category.id = :categoryId', { categoryId: filter.categoryId });
+    if (filter.supplierId) query.andWhere('supplier.id = :supplierId', { supplierId: filter.supplierId });
+    if (filter.sku) query.andWhere('product.sku = :sku', { sku: filter.sku });
+    if (filter.search) {
+      query.andWhere(
+        '(product.name ILIKE :search OR product.sku ILIKE :search OR product.brand ILIKE :search OR product.model ILIKE :search OR product.barcode ILIKE :search)',
+        { search: `%${filter.search}%` },
+      );
+    }
+
+    const [data, total] = await query
+      .orderBy('product.name', 'ASC')
+      .addOrderBy('warehouse.name', 'ASC')
+      .skip(skip)
+      .take(limit)
+      .getManyAndCount();
+
+    return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
   }
 
   async createProduct(dto: CreateProductDto): Promise<ProductEntity> {
