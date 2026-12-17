@@ -1,5 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+
+jest.mock('./services/warehouse-stock.util', () => ({
+  adjustProductWarehouseStock: jest.fn(),
+  resolveWarehouse: jest.fn(),
+}));
+
 import { InventoryService } from './inventory.service';
+import { adjustProductWarehouseStock } from './services/warehouse-stock.util';
+import { WarehouseEntity } from './entities/warehouse.entity';
+import { ProductEntity } from './entities/product.entity';
+import { StockMovementEntity } from './entities/stock-movement.entity';
 
 /** Cubre solo `lookupByCode` (escaneo rápido) — el resto del servicio no tiene spec propio aún. */
 describe('InventoryService.lookupByCode', () => {
@@ -316,5 +326,90 @@ describe('InventoryService.findBulkStock', () => {
       '(product.name ILIKE :search OR product.sku ILIKE :search OR product.brand ILIKE :search OR product.model ILIKE :search OR product.barcode ILIKE :search)',
       { search: '%fusion%' },
     );
+  });
+});
+
+describe('InventoryService.transferBulkStock', () => {
+  let productRepository: any;
+  let dataSource: any;
+  let manager: any;
+  let warehouseRepo: any;
+  let productRepoInTx: any;
+  let movementRepo: any;
+  let service: InventoryService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    productRepository = { findOneBy: jest.fn() };
+    warehouseRepo = { findOneBy: jest.fn(({ id }: any) => Promise.resolve({ id, name: `Almacén ${id}` })) };
+    productRepoInTx = { findOneByOrFail: jest.fn().mockResolvedValue({ id: 'p1', stockCurrent: 5 }) };
+    movementRepo = { create: jest.fn((e: any) => e), save: jest.fn((e: any) => Promise.resolve(e)) };
+    manager = {
+      getRepository: jest.fn((entity: any) => {
+        if (entity === WarehouseEntity) return warehouseRepo;
+        if (entity === ProductEntity) return productRepoInTx;
+        if (entity === StockMovementEntity) return movementRepo;
+        return undefined;
+      }),
+    };
+    dataSource = { transaction: jest.fn((cb: any) => cb(manager)) };
+
+    service = new InventoryService(
+      dataSource,
+      {} as any,
+      productRepository,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+  });
+
+  it('rechaza si el producto no existe', async () => {
+    productRepository.findOneBy.mockResolvedValue(null);
+    await expect(
+      service.transferBulkStock({ productId: 'p1', fromWarehouseId: 'w1', toWarehouseId: 'w2', quantity: 2 } as any, 'user-1'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('rechaza si el producto requiere serial', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', requiresSerial: true });
+    await expect(
+      service.transferBulkStock({ productId: 'p1', fromWarehouseId: 'w1', toWarehouseId: 'w2', quantity: 2 } as any, 'user-1'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rechaza si el almacén de origen y destino son el mismo', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', requiresSerial: false });
+    await expect(
+      service.transferBulkStock({ productId: 'p1', fromWarehouseId: 'w1', toWarehouseId: 'w1', quantity: 2 } as any, 'user-1'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('propaga el error si el almacén de origen no existe', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', requiresSerial: false });
+    warehouseRepo.findOneBy.mockResolvedValueOnce(null);
+    await expect(
+      service.transferBulkStock({ productId: 'p1', fromWarehouseId: 'w1', toWarehouseId: 'w2', quantity: 2 } as any, 'user-1'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('descuenta del origen, incrementa el destino y registra el kardex sin cambiar el agregado', async () => {
+    productRepository.findOneBy.mockResolvedValue({ id: 'p1', requiresSerial: false, unitOfMeasure: 'UNIDAD', stockCurrent: 5 });
+
+    const result = await service.transferBulkStock(
+      { productId: 'p1', fromWarehouseId: 'w1', toWarehouseId: 'w2', quantity: 2, notes: 'reparto' } as any,
+      'user-1',
+    );
+
+    expect(adjustProductWarehouseStock).toHaveBeenCalledWith(manager, 'p1', 'w1', -2);
+    expect(adjustProductWarehouseStock).toHaveBeenCalledWith(manager, 'p1', 'w2', 2);
+    expect(movementRepo.save).toHaveBeenCalledWith(
+      expect.objectContaining({ movementType: 'ADJUSTMENT', quantity: 2, previousStock: 5, newStock: 5 }),
+    );
+    expect(result.stockCurrent).toBe(5);
   });
 });

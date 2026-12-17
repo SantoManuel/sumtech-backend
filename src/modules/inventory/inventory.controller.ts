@@ -12,6 +12,7 @@ import { RecordMovementDto } from './dto/record-movement.dto';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { CreateDispatchDto, UpdateDispatchDto, AddDispatchLineDto, RespondDispatchDto, FilterDispatchDto } from './dto/dispatch.dto';
 import { FilterProductDto, FilterSerialDto, FilterBulkStockDto } from './dto/filter-inventory.dto';
+import { TransferBulkStockDto } from './dto/transfer-bulk-stock.dto';
 import { ExportEquipmentDto } from './dto/export-equipment.dto';
 import { InventoryExportService } from './services/inventory-export.service';
 import { PaginationDto } from '../../common/dto/pagination.dto';
@@ -246,6 +247,12 @@ export class InventoryController {
   @Roles(...READ_ROLES)
   async findBulkStock(@Query() filterDto: FilterBulkStockDto) {
     return this.inventoryService.findBulkStock(filterDto);
+  }
+
+  @Post('bulk-stock/transfer')
+  @Roles(...ADMIN_ROLES)
+  async transferBulkStock(@Body() dto: TransferBulkStockDto, @CurrentUser('sub') userId: string) {
+    return this.inventoryService.transferBulkStock(dto, userId);
   }
 
   // Debe declararse antes de 'equipment/:id' — mismo motivo que ClientsController.

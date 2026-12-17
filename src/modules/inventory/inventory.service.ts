@@ -17,6 +17,7 @@ import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
 import { RecordMovementDto } from './dto/record-movement.dto';
 import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { FilterProductDto, FilterBulkStockDto } from './dto/filter-inventory.dto';
+import { TransferBulkStockDto } from './dto/transfer-bulk-stock.dto';
 import { PaginationDto } from '../../common/dto/pagination.dto';
 import { EquipmentMovementService } from './services/equipment-movement.service';
 import { adjustProductWarehouseStock, resolveWarehouse } from './services/warehouse-stock.util';
@@ -152,6 +153,59 @@ export class InventoryService {
       .getManyAndCount();
 
     return { data, total, page, limit, totalPages: Math.ceil(total / limit) };
+  }
+
+  /**
+   * Mueve `quantity` de un producto a granel de un almacén a otro -- la
+   * contraparte de EquipmentMovementService.transferirAlmacen para material
+   * sin serial/MAC. No cambia el agregado (`stockCurrent`): sale de un
+   * almacén y entra al otro en la misma transacción, por eso ambas llamadas
+   * a `adjustProductWarehouseStock` se anulan entre sí en el total.
+   */
+  async transferBulkStock(dto: TransferBulkStockDto, userId: string): Promise<ProductEntity> {
+    const product = await this.productRepository.findOneBy({ id: dto.productId });
+    if (!product) {
+      throw new NotFoundException(`Producto ${dto.productId} no encontrado`);
+    }
+    if (product.requiresSerial) {
+      throw new BadRequestException(
+        'Este producto requiere serial/MAC; use la transferencia de equipo en Trazabilidad de Equipos, no esta',
+      );
+    }
+    if (dto.fromWarehouseId === dto.toWarehouseId) {
+      throw new BadRequestException('El almacén de origen y de destino no pueden ser el mismo');
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const warehouseRepo = manager.getRepository(WarehouseEntity);
+      const [fromWarehouse, toWarehouse] = await Promise.all([
+        warehouseRepo.findOneBy({ id: dto.fromWarehouseId }),
+        warehouseRepo.findOneBy({ id: dto.toWarehouseId }),
+      ]);
+      if (!fromWarehouse) throw new NotFoundException(`Almacén ${dto.fromWarehouseId} no encontrado`);
+      if (!toWarehouse) throw new NotFoundException(`Almacén ${dto.toWarehouseId} no encontrado`);
+
+      const previousStock = product.stockCurrent;
+
+      await adjustProductWarehouseStock(manager, product.id, dto.fromWarehouseId, -dto.quantity);
+      await adjustProductWarehouseStock(manager, product.id, dto.toWarehouseId, dto.quantity);
+
+      const updated = await manager.getRepository(ProductEntity).findOneByOrFail({ id: product.id });
+
+      await manager.getRepository(StockMovementEntity).save(
+        manager.getRepository(StockMovementEntity).create({
+          productId: product.id,
+          movementType: 'ADJUSTMENT',
+          quantity: dto.quantity,
+          previousStock,
+          newStock: updated.stockCurrent,
+          userId,
+          notes: `Transferencia de ${dto.quantity} ${product.unitOfMeasure || 'UNIDAD'} de ${fromWarehouse.name} a ${toWarehouse.name}${dto.notes ? ` — ${dto.notes}` : ''}`,
+        }),
+      );
+
+      return updated;
+    });
   }
 
   async createProduct(dto: CreateProductDto): Promise<ProductEntity> {
