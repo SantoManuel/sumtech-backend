@@ -48,6 +48,17 @@ describe('VPN script', () => {
     const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
     expect(script).toContain('/interface sstp-client disable st-11111111; :delay 2s; /interface sstp-client enable st-11111111');
   });
+  it('includes user/password on the sstp-client add itself, not only the follow-up set', () => {
+    // Otherwise RouterOS's interactive console prompts for the missing mandatory
+    // field, and the next pasted script line (the whole follow-up set command)
+    // gets consumed as that prompt's answer, leaving the interface disabled with
+    // garbage credentials and no error shown.
+    const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
+    const addLine = script.split('\n').find((l) => l.includes('/interface sstp-client add'))!;
+    expect(addLine).toContain('user="st-user"');
+    expect(addLine).toContain('password="unique-password"');
+    expect(addLine).toContain('port=4443');
+  });
   it('bypasses multi-WAN load-balancing for traffic to the hub', () => {
     const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
     expect(script).toContain('/ip firewall mangle add chain=output dst-address="66.94.107.219" action=accept');

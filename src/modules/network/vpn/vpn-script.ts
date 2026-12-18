@@ -23,7 +23,7 @@ export function buildVpnScript(t: VpnTunnelEntity, secret: string, management: {
       `  /file remove [find where name=${q(`${file}.txt`)}]`, '}',
       `/certificate set [find where common-name=${q(ca.commonName)}] trusted=yes`,
       `:if ([:len [/ppp profile find where name=${iface}]] = 0) do={ /ppp profile add name=${iface} use-encryption=no use-compression=no change-tcp-mss=yes }`,
-      `:if ([:len [/interface sstp-client find where name=${iface}]] = 0) do={ /interface sstp-client add name=${iface} connect-to=${q(t.serverHost)} disabled=yes }`,
+      `:if ([:len [/interface sstp-client find where name=${iface}]] = 0) do={ /interface sstp-client add name=${iface} connect-to=${q(t.serverHost)} port=${t.serverPort} user=${q(t.username!)} password=${q(secret)} profile=${iface} authentication=mschap2 verify-server-certificate=yes verify-server-address-from-certificate=yes tls-version=only-1.2 add-default-route=no max-mtu=1400 max-mru=1400 disabled=yes }`,
       `/interface sstp-client set [find where name=${iface}] connect-to=${q(t.serverHost)} port=${t.serverPort} user=${q(t.username!)} password=${q(secret)} profile=${iface} authentication=mschap2 verify-server-certificate=yes verify-server-address-from-certificate=yes tls-version=only-1.2 add-default-route=no max-mtu=1400 max-mru=1400 disabled=no comment=${label}`,
     );
   } else {
