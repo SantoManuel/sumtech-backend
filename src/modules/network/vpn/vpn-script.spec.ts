@@ -30,6 +30,15 @@ describe('VPN script', () => {
     expect(script.match(/:if \(\[:len/g)!.length).toBeGreaterThanOrEqual(4);
     expect(script).not.toContain('0.0.0.0/0');
   });
+  it('includes allowed-address on the peer add itself, not only the follow-up set', () => {
+    // Otherwise RouterOS's interactive console prompts for the missing mandatory
+    // field, and the next pasted script line gets consumed as that prompt's answer.
+    const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
+    const addLine = script.split('\n').find((l) => l.includes('/interface wireguard peers add'))!;
+    expect(addLine).toContain('allowed-address="10.253.0.1/32"');
+    expect(addLine).toContain('endpoint-address="66.94.107.219"');
+    expect(addLine).toContain('persistent-keepalive=25s');
+  });
   it('installs a netwatch watchdog that restarts the wireguard interface on drop', () => {
     const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
     expect(script).toContain('/tool netwatch add host="10.253.0.1" interval=30s timeout=3s');

@@ -31,7 +31,7 @@ export function buildVpnScript(t: VpnTunnelEntity, secret: string, management: {
       `:if ([:len [/interface wireguard find where name=${iface}]] = 0) do={ /interface wireguard add name=${iface} private-key=${q(secret)} }`,
       `/interface wireguard set [find where name=${iface}] private-key=${q(secret)} disabled=no comment=${label}`,
       `:if ([:len [/ip address find where interface=${iface}]] = 0) do={ /ip address add address=${q(`${t.assignedIp}/32`)} interface=${iface} }`,
-      `:if ([:len [/interface wireguard peers find where interface=${iface}]] = 0) do={ /interface wireguard peers add interface=${iface} public-key=${q(t.serverPublicKey!)} }`,
+      `:if ([:len [/interface wireguard peers find where interface=${iface}]] = 0) do={ /interface wireguard peers add interface=${iface} public-key=${q(t.serverPublicKey!)} endpoint-address=${q(t.serverHost)} endpoint-port=${t.serverPort} allowed-address=${q(`${t.localIp}/32`)} persistent-keepalive=25s }`,
       `/interface wireguard peers set [find where interface=${iface}] public-key=${q(t.serverPublicKey!)} endpoint-address=${q(t.serverHost)} endpoint-port=${t.serverPort} allowed-address=${q(`${t.localIp}/32`)} persistent-keepalive=25s`,
       `:if ([:len [/ip route find where comment=${label}]] = 0) do={ /ip route add dst-address=${q(`${t.localIp}/32`)} gateway=${iface} comment=${label} }`,
     );
