@@ -13,6 +13,7 @@ import { DeviceHealthService } from '../network-connectivity/services/device-hea
 import { DeviceOperationLogger } from '../network-connectivity/services/device-operation-logger.service';
 import { NodePortalRegistryEntity } from '../platform/entities/node-portal-registry.entity';
 import { VpnTunnelEntity } from '../platform/entities/vpn-tunnel.entity';
+import { OltEntity } from '../olt/entities/olt.entity';
 import { TenantContextService } from '../../common/tenancy/tenant-context.service';
 
 describe('NetworkNodesService', () => {
@@ -23,6 +24,8 @@ describe('NetworkNodesService', () => {
   let wireguardPeerRepo: any;
   let wireGuardHubClient: any;
   let portalRegistryRepo: any;
+  let vpnRepo: any;
+  let oltRepo: any;
 
   const makeNode = (overrides: Partial<NetworkNodeEntity> = {}): NetworkNodeEntity =>
     ({
@@ -112,15 +115,19 @@ describe('NetworkNodesService', () => {
       getTenantId: jest.fn().mockReturnValue('tenant-1'),
     };
 
+    vpnRepo = { count: jest.fn().mockResolvedValue(0), findOne: jest.fn().mockResolvedValue(null), update: jest.fn().mockResolvedValue({ affected: 0 }) };
+    oltRepo = { find: jest.fn().mockResolvedValue([]) };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NetworkNodesService,
-        { provide: getRepositoryToken(VpnTunnelEntity, 'platform'), useValue: { count: jest.fn().mockResolvedValue(0), findOne: jest.fn().mockResolvedValue(null) } },
+        { provide: getRepositoryToken(VpnTunnelEntity, 'platform'), useValue: vpnRepo },
         { provide: getRepositoryToken(NetworkNodeEntity), useValue: nodeRepo },
         { provide: getRepositoryToken(ZoneEntity), useValue: zoneRepo },
         { provide: getRepositoryToken(NetworkAccessEntity), useValue: accessRepo },
         { provide: getRepositoryToken(WireguardPeerEntity), useValue: wireguardPeerRepo },
         { provide: getRepositoryToken(NodePortalRegistryEntity, 'platform'), useValue: portalRegistryRepo },
+        { provide: getRepositoryToken(OltEntity), useValue: oltRepo },
         { provide: ConnectionTestService, useValue: connectionTestService },
         { provide: WireguardManagerService, useValue: wireguardManagerService },
         { provide: WireGuardHubClient, useValue: wireGuardHubClient },
@@ -350,6 +357,39 @@ describe('NetworkNodesService', () => {
 
       expect(portalRegistryRepo.findOneBy).toHaveBeenCalledWith({ nodeId: 'node-1' });
       expect(portalRegistryRepo.remove).toHaveBeenCalledWith({ id: 'reg-1', nodeId: 'node-1', publicIp: '190.0.0.1' });
+    });
+
+    it('desvincula (no bloquea) los túneles VPN asociados -- los pone nodeId: null en vez de impedir el borrado', async () => {
+      nodeRepo.findOne.mockResolvedValue(makeNode({ id: 'node-1', isActive: true }));
+
+      const result = await service.delete('node-1');
+
+      expect(result.success).toBe(true);
+      expect(vpnRepo.update).toHaveBeenCalledWith(
+        { tenantId: 'tenant-1', nodeId: 'node-1' },
+        { nodeId: null },
+      );
+      // El peer físico nunca se toca -- esto es una desvinculación en BD, no una baja del túnel.
+    });
+
+    it('bloquea el borrado si una OLT todavía depende del nodo vía VIA_MIKROTIK para su conectividad NAT', async () => {
+      nodeRepo.findOne.mockResolvedValue(makeNode({ id: 'node-1', name: 'Rancho Arriba_', isActive: true }));
+      oltRepo.find.mockResolvedValue([{ id: 'olt-1', name: 'Rancho Arriba', connectionMethod: 'VIA_MIKROTIK', viaNodeId: 'node-1' }]);
+
+      await expect(service.delete('node-1')).rejects.toThrow(ConflictException);
+      await expect(service.delete('node-1')).rejects.toThrow(/Rancho Arriba/);
+      expect(nodeRepo.save).not.toHaveBeenCalled();
+      expect(vpnRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('no bloquea el borrado por una OLT que depende de este nodo por otro método de conexión (ej. WIREGUARD directo)', async () => {
+      nodeRepo.findOne.mockResolvedValue(makeNode({ id: 'node-1', isActive: true }));
+      oltRepo.find.mockResolvedValue([]); // el repo ya filtra por connectionMethod: VIA_MIKROTIK en la query
+
+      const result = await service.delete('node-1');
+
+      expect(result.success).toBe(true);
+      expect(oltRepo.find).toHaveBeenCalledWith({ where: { viaNodeId: 'node-1', connectionMethod: 'VIA_MIKROTIK' } });
     });
   });
 

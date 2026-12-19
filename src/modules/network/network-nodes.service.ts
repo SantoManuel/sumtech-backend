@@ -13,6 +13,7 @@ import { NetworkAccessEntity } from './entities/network-access.entity';
 import { WireguardPeerEntity } from './entities/wireguard-peer.entity';
 import { NodePortalRegistryEntity } from '../platform/entities/node-portal-registry.entity';
 import { VpnTunnelEntity } from '../platform/entities/vpn-tunnel.entity';
+import { OltEntity } from '../olt/entities/olt.entity';
 import { TenantContextService } from '../../common/tenancy/tenant-context.service';
 import { CreateNetworkNodeDto } from './dto/create-network-node.dto';
 import { UpdateNetworkNodeDto } from './dto/update-network-node.dto';
@@ -48,6 +49,7 @@ export class NetworkNodesService {
     private readonly deviceOperationLogger: DeviceOperationLogger,
     private readonly tenantContext: TenantContextService,
     @InjectRepository(VpnTunnelEntity, 'platform') private readonly vpnRepository: Repository<VpnTunnelEntity>,
+    @InjectRepository(OltEntity) private readonly oltRepository: Repository<OltEntity>,
   ) {}
 
   async findAll(dto?: ListNetworkNodesDto, activeOnly = false) {
@@ -154,11 +156,10 @@ export class NetworkNodesService {
 
   async delete(id: string): Promise<{ success: boolean; message: string }> {
     const node = await this.findById(id);
-    if (await this.vpnRepository.count({ where: { tenantId: this.tenantContext.getTenantId(), nodeId: id, enabled: true } })) {
-      throw new ConflictException('Desactiva los túneles VPN asociados antes de eliminar el MikroTik.');
-    }
 
-    // RF-MKT-009: Validación de dependencias antes de eliminar
+    // RF-MKT-009: Validación de dependencias antes de eliminar -- estas SÍ
+    // deben bloquear, porque dejar de poder ver/gestionar el nodo rompería
+    // algo que sigue en producción sin ninguna vía de recuperación.
     const activeAccessesCount = await this.accessRepository.count({
       where: {
         nodeId: id,
@@ -170,6 +171,25 @@ export class NetworkNodesService {
         `No se puede eliminar el nodo "${node.name}" porque tiene ${activeAccessesCount} acceso(s) de red asignados. Reasigne o desaprovisione los contratos primero.`,
       );
     }
+
+    const dependentOlts = await this.oltRepository.find({
+      where: { viaNodeId: id, connectionMethod: 'VIA_MIKROTIK' as any },
+    });
+    if (dependentOlts.length > 0) {
+      throw new ConflictException(
+        `No se puede eliminar el nodo "${node.name}" porque ${dependentOlts.length} OLT(s) (${dependentOlts.map((o) => o.name).join(', ')}) dependen de él para su conectividad NAT. Reasigne esas OLT a otro MikroTik primero.`,
+      );
+    }
+
+    // Un túnel VPN, en cambio, no necesita bloquear el borrado -- se
+    // desvincula (nodeId = null) en vez de impedirlo. El túnel sigue
+    // operable desde /dashboard/red/tuneles como "sin MikroTik asignado"
+    // (mismo estado que uno recién creado) y el peer físico en el hub no se
+    // toca para nada; nadie le hace DELETE al agente VPN por esto.
+    await this.vpnRepository.update(
+      { tenantId: this.tenantContext.getTenantId(), nodeId: id },
+      { nodeId: null },
+    );
 
     node.deletedAt = new Date();
     node.isActive = false;
