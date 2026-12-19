@@ -221,6 +221,53 @@ describe('OltManagementService', () => {
     });
   });
 
+  describe('update', () => {
+    it('al cambiar viaNodeId, limpia la relación viaNode precargada para que TypeORM no la use a su vez para derivar la columna FK y resucite el MikroTik viejo', async () => {
+      const oltWithStaleRelation = {
+        ...mockOlt,
+        viaNodeId: 'node-1',
+        viaNode: { id: 'node-1', name: 'MikroTik Viejo' },
+      };
+      oltRepo.findOne.mockResolvedValueOnce(oltWithStaleRelation);
+
+      await service.update('olt-1', { viaNodeId: 'node-2' });
+
+      expect(oltRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ viaNodeId: 'node-2', viaNode: undefined }),
+      );
+    });
+
+    it('al cambiar zoneId, limpia la relación zone precargada por el mismo motivo', async () => {
+      const oltWithStaleRelation = {
+        ...mockOlt,
+        zoneId: 'zone-1',
+        zone: { id: 'zone-1', name: 'Zona Vieja' },
+      };
+      oltRepo.findOne.mockResolvedValueOnce(oltWithStaleRelation);
+
+      await service.update('olt-1', { zoneId: 'zone-2' });
+
+      expect(oltRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ zoneId: 'zone-2', zone: undefined }),
+      );
+    });
+
+    it('no toca viaNodeId/viaNode si el DTO no los incluye', async () => {
+      const oltWithRelation = {
+        ...mockOlt,
+        viaNodeId: 'node-1',
+        viaNode: { id: 'node-1', name: 'MikroTik Actual' },
+      };
+      oltRepo.findOne.mockResolvedValueOnce(oltWithRelation);
+
+      await service.update('olt-1', { name: 'OLT Renombrada' });
+
+      expect(oltRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ viaNodeId: 'node-1', viaNode: { id: 'node-1', name: 'MikroTik Actual' } }),
+      );
+    });
+  });
+
   describe('testConnection', () => {
     it('resuelve conexión VIA_MIKROTIK y actualiza el estado a CONECTADO', async () => {
       const res = await service.testConnection('olt-1');

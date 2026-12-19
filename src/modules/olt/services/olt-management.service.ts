@@ -257,9 +257,21 @@ export class OltManagementService {
     if (dto.apiProtocol !== undefined) olt.apiProtocol = dto.apiProtocol;
     if (dto.username !== undefined) olt.username = dto.username;
     if (dto.connectionMethod !== undefined) olt.connectionMethod = dto.connectionMethod;
-    if (dto.viaNodeId !== undefined) olt.viaNodeId = dto.viaNodeId;
+    if (dto.viaNodeId !== undefined) {
+      olt.viaNodeId = dto.viaNodeId || null;
+      // findById() precarga la relación `viaNode` (join eager). Si se deja
+      // ese objeto viejo colgando junto al nuevo `viaNodeId` escalar, TypeORM
+      // prioriza la relación al armar el UPDATE y reescribe `via_node_id` con
+      // el valor viejo -- el cambio de MikroTik parece guardarse (sin error)
+      // pero nunca se persiste. Limpiarla obliga a TypeORM a confiar en el
+      // escalar que sí acabamos de reasignar.
+      olt.viaNode = undefined;
+    }
     if (dto.natPort !== undefined) olt.natPort = dto.natPort;
-    if (dto.zoneId !== undefined) olt.zoneId = dto.zoneId;
+    if (dto.zoneId !== undefined) {
+      olt.zoneId = dto.zoneId || null;
+      olt.zone = undefined; // mismo problema que viaNode/viaNodeId, ver arriba.
+    }
     if (dto.mgmtVlanId !== undefined) olt.mgmtVlanId = dto.mgmtVlanId;
     if (dto.notes !== undefined) olt.notes = dto.notes;
     if (dto.isActive !== undefined) olt.isActive = dto.isActive;
