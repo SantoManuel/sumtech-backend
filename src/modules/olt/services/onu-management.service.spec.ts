@@ -119,6 +119,7 @@ describe('OnuManagementService', () => {
 
     ifaceRepo = {
       findOneBy: jest.fn().mockResolvedValue({ id: 'iface-1', name: 'gpon-olt_1/1/1' }),
+      find: jest.fn().mockResolvedValue([]),
     };
 
     onuTypeRepo = {
@@ -665,6 +666,74 @@ describe('OnuManagementService', () => {
       oltRepo.findOneBy.mockResolvedValue(null);
 
       await expect(service.scanAuthorizedOnus('inexistente', 'gpon-olt_1/2/1')).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('scanAllAuthorizedOnus', () => {
+    it('importa ONUs autorizadas de TODOS los puertos PON en una sola llamada (un comando por puerto, un solo lock)', async () => {
+      ifaceRepo.find.mockResolvedValue([
+        { id: 'iface-1', name: 'gpon-olt_1/1/1', type: 'PON' },
+        { id: 'iface-2', name: 'gpon-olt_1/1/2', type: 'PON' },
+      ]);
+      zteDriver.getAuthorizedOnus
+        .mockResolvedValueOnce([
+          { ponInterface: 'gpon-olt_1/1/1', onuIndex: 'gpon-onu_1/1/1:1', serialNumber: 'ZTEGC1111111', vendor: 'ZTE', adminState: 'ENABLE' },
+        ])
+        .mockResolvedValueOnce([
+          { ponInterface: 'gpon-olt_1/1/2', onuIndex: 'gpon-onu_1/1/2:1', serialNumber: 'ZTEGC2222222', vendor: 'ZTE', adminState: 'ENABLE' },
+        ]);
+      onuRepo.findOneBy.mockResolvedValue(null);
+
+      const result = await service.scanAllAuthorizedOnus('olt-uuid-1', 'admin-id');
+
+      expect(zteDriver.getAuthorizedOnus).toHaveBeenCalledTimes(2);
+      expect(zteDriver.getAuthorizedOnus).toHaveBeenNthCalledWith(1, expect.anything(), 'gpon-olt_1/1/1');
+      expect(zteDriver.getAuthorizedOnus).toHaveBeenNthCalledWith(2, expect.anything(), 'gpon-olt_1/1/2');
+      expect(result.imported).toHaveLength(2);
+      expect(result.ports).toEqual([
+        { ponInterface: 'gpon-olt_1/1/1', discoveredCount: 1, importedCount: 1 },
+        { ponInterface: 'gpon-olt_1/1/2', discoveredCount: 1, importedCount: 1 },
+      ]);
+    });
+
+    it('un puerto que falla no aborta el resto -- queda registrado con su error', async () => {
+      ifaceRepo.find.mockResolvedValue([
+        { id: 'iface-1', name: 'gpon-olt_1/1/1', type: 'PON' },
+        { id: 'iface-2', name: 'gpon-olt_1/1/2', type: 'PON' },
+      ]);
+      zteDriver.getAuthorizedOnus
+        .mockRejectedValueOnce(new Error('Timeout de conexión Telnet'))
+        .mockResolvedValueOnce([
+          { ponInterface: 'gpon-olt_1/1/2', onuIndex: 'gpon-onu_1/1/2:1', serialNumber: 'ZTEGC2222222', vendor: 'ZTE', adminState: 'ENABLE' },
+        ]);
+      onuRepo.findOneBy.mockResolvedValue(null);
+
+      const result = await service.scanAllAuthorizedOnus('olt-uuid-1', 'admin-id');
+
+      expect(result.imported).toHaveLength(1);
+      expect(result.ports).toEqual([
+        { ponInterface: 'gpon-olt_1/1/1', discoveredCount: 0, importedCount: 0, error: 'Timeout de conexión Telnet' },
+        { ponInterface: 'gpon-olt_1/1/2', discoveredCount: 1, importedCount: 1 },
+      ]);
+    });
+
+    it('lanza BadRequestException si la OLT todavía no tiene puertos PON registrados', async () => {
+      ifaceRepo.find.mockResolvedValue([]);
+
+      await expect(service.scanAllAuthorizedOnus('olt-uuid-1', 'admin-id')).rejects.toThrow(BadRequestException);
+    });
+
+    it('lanza 501 DRIVER_NOT_IMPLEMENTED si el fabricante no tiene getAuthorizedOnus (ej. HiOSO)', async () => {
+      const driverSinSoporte: any = { constructor: { name: 'HiosoDriver' } };
+      driverRegistry.resolve.mockReturnValue(driverSinSoporte);
+
+      await expect(service.scanAllAuthorizedOnus('olt-uuid-1', 'admin-id')).rejects.toThrow(HttpException);
+    });
+
+    it('lanza NotFoundException si la OLT no existe', async () => {
+      oltRepo.findOneBy.mockResolvedValue(null);
+
+      await expect(service.scanAllAuthorizedOnus('inexistente')).rejects.toThrow(NotFoundException);
     });
   });
 

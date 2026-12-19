@@ -85,6 +85,18 @@ export class OnuController {
   }
 
   /**
+   * Igual que scan-authorized pero para TODOS los puertos PON de la OLT en
+   * una sola llamada -- evita que el operador tenga que presionar "Importar
+   * Autorizadas" puerto por puerto (ver scanAllAuthorizedOnus() en el service).
+   */
+  @Post('scan-authorized-all')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
+  @RequireOltAction('OPERATE')
+  async scanAuthorizedAll(@Body() body: { oltId: string }, @Req() req: any) {
+    return this.onuService.scanAllAuthorizedOnus(body.oltId, req.user?.id);
+  }
+
+  /**
    * Encola la actualización masiva (1 a N, manual o "todas las que coinciden
    * con este filtro") del puntero ACS TR-069 como trabajo en segundo plano --
    * devuelve de inmediato (status QUEUED), nunca procesa sincrónicamente

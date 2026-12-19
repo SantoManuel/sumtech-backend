@@ -46,6 +46,7 @@ import {
   BatchTr069AcsItemInput,
   BatchTr069AcsItemOutput,
   BatchTr069AcsResult,
+  DiscoveredAuthorizedOnu,
 } from '../ports/olt-driver.port';
 import { withOltTelnetLock } from '../utils/olt-telnet-mutex';
 import { OltPartialOperationService } from './olt-partial-operation.service';
@@ -640,7 +641,33 @@ export class OnuManagementService {
     );
 
     const ponIface = await this.ifaceRepository.findOneBy({ oltId: olt.id, name: ponInterface });
+    const imported = await this.persistAuthorizedOnus(olt, ponIface, discovered);
 
+    await this.deviceOperationLogger.logEvent({
+      nodeId: olt.viaNodeId || olt.id,
+      eventType: 'COMMAND',
+      status: 'SUCCESS',
+      message: `[${olt.vendor}] Importación pasiva de ONUs ya autorizadas en ${ponInterface}: ${imported.length} nueva(s) de ${discovered.length} detectada(s) en la OLT.`,
+      actorUserId,
+      rawDetails: {
+        oltId: olt.id,
+        vendor: olt.vendor,
+        ponInterface,
+        discoveredCount: discovered.length,
+        importedCount: imported.length,
+        operation: 'scanAuthorizedOnus',
+      },
+    });
+
+    return imported;
+  }
+
+  /** Refleja en net.onus lo que la OLT ya reporta como autorizado en un puerto -- ver scanAuthorizedOnus() para el contrato completo. */
+  private async persistAuthorizedOnus(
+    olt: OltEntity,
+    ponIface: OltInterfaceEntity | null,
+    discovered: DiscoveredAuthorizedOnu[],
+  ): Promise<OnuEntity[]> {
     const imported: OnuEntity[] = [];
     for (const item of discovered) {
       const existing = await this.onuRepository.findOneBy({ oltId: olt.id, serialNumber: item.serialNumber });
@@ -669,24 +696,77 @@ export class OnuManagementService {
       });
       imported.push(await this.onuRepository.save(created));
     }
+    return imported;
+  }
+
+  /**
+   * Igual que scanAuthorizedOnus() pero para TODOS los puertos PON de la OLT
+   * en una sola acción -- el equipo no soporta "show gpon onu baseinfo" sin
+   * puerto (confirmado en vivo, ver getAuthorizedOnusWithSession), así que
+   * sigue siendo un comando por puerto, pero bajo UN solo lock Telnet (en vez
+   * de que el operador tenga que presionar "Importar Autorizadas" puerto por
+   * puerto). Un puerto que falle no aborta el resto -- se reporta su error y
+   * se continúa con los demás.
+   */
+  async scanAllAuthorizedOnus(oltId: string, actorUserId?: string) {
+    const olt = await this.oltRepository.findOneBy({ id: oltId });
+    if (!olt) throw new NotFoundException(`OLT no encontrada: ${oltId}`);
+
+    const driver = this.resolveDriver(olt);
+    await this.callDriver(async () => {
+      if (!driver.getAuthorizedOnus) throw new DriverNotImplementedError(olt.vendor, 'getAuthorizedOnus');
+    });
+    const connParams = await this.connectionResolver.resolve(olt);
+
+    const ponIfaces = await this.ifaceRepository.find({ where: { oltId: olt.id, type: 'PON' }, order: { name: 'ASC' } });
+    if (ponIfaces.length === 0) {
+      throw new BadRequestException('No hay puertos PON registrados todavía. Usa "Escanear Ahora" primero para detectarlos.');
+    }
+
+    const imported: OnuEntity[] = [];
+    const ports: { ponInterface: string; discoveredCount: number; importedCount: number; error?: string }[] = [];
+
+    // Lock único para toda la operación -- evita que un cron de monitoreo
+    // compita por el puerto Telnet del equipo entre un puerto PON y el
+    // siguiente (ver olt-telnet-mutex.ts). maxHoldMs generoso: cada puerto
+    // puede tardar hasta 180s x 2 comandos en el peor caso.
+    await withOltTelnetLock(
+      olt.id,
+      async () => {
+        for (const iface of ponIfaces) {
+          try {
+            const discovered = await this.callDriver(() => driver.getAuthorizedOnus!(connParams, iface.name));
+            const importedForPort = await this.persistAuthorizedOnus(olt, iface, discovered);
+            imported.push(...importedForPort);
+            ports.push({ ponInterface: iface.name, discoveredCount: discovered.length, importedCount: importedForPort.length });
+          } catch (err: any) {
+            ports.push({ ponInterface: iface.name, discoveredCount: 0, importedCount: 0, error: err.message });
+          }
+        }
+      },
+      { maxHoldMs: Math.max(600000, ponIfaces.length * 360000) },
+    );
+
+    const totalDiscovered = ports.reduce((sum, p) => sum + p.discoveredCount, 0);
 
     await this.deviceOperationLogger.logEvent({
       nodeId: olt.viaNodeId || olt.id,
       eventType: 'COMMAND',
-      status: 'SUCCESS',
-      message: `[${olt.vendor}] Importación pasiva de ONUs ya autorizadas en ${ponInterface}: ${imported.length} nueva(s) de ${discovered.length} detectada(s) en la OLT.`,
+      status: ports.length > 0 && ports.every((p) => p.error) ? 'FAILURE' : 'SUCCESS',
+      message: `[${olt.vendor}] Importación pasiva de ONUs ya autorizadas en los ${ponIfaces.length} puerto(s) PON: ${imported.length} nueva(s) de ${totalDiscovered} detectada(s).`,
       actorUserId,
       rawDetails: {
         oltId: olt.id,
         vendor: olt.vendor,
-        ponInterface,
-        discoveredCount: discovered.length,
+        portsScanned: ponIfaces.length,
+        discoveredCount: totalDiscovered,
         importedCount: imported.length,
-        operation: 'scanAuthorizedOnus',
+        ports,
+        operation: 'scanAllAuthorizedOnus',
       },
     });
 
-    return imported;
+    return { imported, ports };
   }
 
   /**
