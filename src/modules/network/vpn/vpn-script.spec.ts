@@ -59,6 +59,25 @@ describe('VPN script', () => {
     expect(addLine).toContain('password="unique-password"');
     expect(addLine).toContain('port=4443');
   });
+  it('re-enables the interface\'s /ip address on every run, not just on first creation', () => {
+    // Otherwise, if the address entry ever ends up disabled (manual toggle,
+    // an interrupted earlier run), re-running the script never flips it back
+    // on: the WireGuard handshake keeps working (it doesn't depend on this
+    // address), but the router has no local IP to originate/accept real IP
+    // traffic from -- ping and any TCP connection fail even though the
+    // tunnel shows "Conectado".
+    const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
+    expect(script).toContain('/ip address set [find where interface="st-11111111"] address="10.253.0.9/32" disabled=no');
+  });
+  it('refreshes the input/forward firewall rules' + ' via "set" when they already exist, not just "add" guarded by :if len==0', () => {
+    // Otherwise, changing the node's api/ssh port in Sumtech and re-running
+    // the script never actually updates the real firewall on the router --
+    // the existing rule's dst-port stays frozen at whatever it was the first
+    // time, silently blocking the new port forever.
+    const script = buildVpnScript({ ...tunnel, type: 'WIREGUARD', publicKey: 'public', serverPublicKey: 'server', serverPort: 51820 } as VpnTunnelEntity, 'private', management);
+    expect(script).toContain('/ip firewall filter set [find where comment="Sumtech VPN input 11111111-1111-4111-8111-111111111111"] in-interface="st-11111111" src-address="10.253.0.1/32" protocol=tcp dst-port="18728,2222"');
+    expect(script).toContain('/ip firewall filter set [find where comment="Sumtech VPN forward 11111111-1111-4111-8111-111111111111"] in-interface="st-11111111" src-address="10.253.0.1/32" connection-nat-state=dstnat');
+  });
   it('bypasses multi-WAN load-balancing for traffic to the hub', () => {
     const script = buildVpnScript(tunnel, 'unique-password', management, { pem: 'PEM\nDATA', commonName: 'Sumtech CA' });
     expect(script).toContain('/ip firewall mangle add chain=output dst-address="66.94.107.219" action=accept');

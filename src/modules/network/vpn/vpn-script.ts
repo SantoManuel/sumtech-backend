@@ -31,6 +31,15 @@ export function buildVpnScript(t: VpnTunnelEntity, secret: string, management: {
       `:if ([:len [/interface wireguard find where name=${iface}]] = 0) do={ /interface wireguard add name=${iface} private-key=${q(secret)} }`,
       `/interface wireguard set [find where name=${iface}] private-key=${q(secret)} disabled=no comment=${label}`,
       `:if ([:len [/ip address find where interface=${iface}]] = 0) do={ /ip address add address=${q(`${t.assignedIp}/32`)} interface=${iface} }`,
+      // "add" guardado solo corre la primera vez -- si la dirección quedó
+      // deshabilitada por cualquier motivo (manual, o una corrida anterior
+      // interrumpida), re-correr el script nunca la reactivaba: el handshake
+      // de WireGuard sigue funcionando igual (no depende de esta dirección),
+      // pero SIN ella el router no tiene de dónde originar/aceptar tráfico IP
+      // real -- ping y cualquier conexión TCP fallan aunque el túnel se vea
+      // "Conectado". El "set" la reafirma en cada corrida, igual que ya se
+      // hace con la interfaz y el peer.
+      `/ip address set [find where interface=${iface}] address=${q(`${t.assignedIp}/32`)} disabled=no`,
       `:if ([:len [/interface wireguard peers find where interface=${iface}]] = 0) do={ /interface wireguard peers add interface=${iface} public-key=${q(t.serverPublicKey!)} endpoint-address=${q(t.serverHost)} endpoint-port=${t.serverPort} allowed-address=${q(`${t.localIp}/32`)} persistent-keepalive=25s }`,
       `/interface wireguard peers set [find where interface=${iface}] public-key=${q(t.serverPublicKey!)} endpoint-address=${q(t.serverHost)} endpoint-port=${t.serverPort} allowed-address=${q(`${t.localIp}/32`)} persistent-keepalive=25s`,
       `:if ([:len [/ip route find where comment=${label}]] = 0) do={ /ip route add dst-address=${q(`${t.localIp}/32`)} gateway=${iface} comment=${label} }`,
@@ -51,12 +60,23 @@ export function buildVpnScript(t: VpnTunnelEntity, secret: string, management: {
   }
   const ports = [...new Set([management.port, management.sshPort])].join(',');
   const fwLabel = q(`Sumtech VPN input ${t.id}`);
+  // La regla ya existía: solo "add" (guardado por :if len==0) nunca la vuelve
+  // a tocar, así que un cambio posterior de puerto (API/SSH) en Sumtech
+  // quedaba sin aplicar en el firewall real -- el equipo seguía bloqueando el
+  // puerto nuevo indefinidamente aunque el servicio y el túnel estuvieran
+  // bien. El "set" en el else la mantiene sincronizada en cada corrida,
+  // igual que ya se hace con los puertos de /ip service más abajo.
   lines.push(`:if ([:len [/ip firewall filter find where comment=${fwLabel}]] = 0) do={`,
     `  :if ([:len [/ip firewall filter find]] > 0) do={`,
     `    /ip firewall filter add chain=input action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} protocol=tcp dst-port=${q(ports)} comment=${fwLabel} place-before=0`,
-    '  } else={', `    /ip firewall filter add chain=input action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} protocol=tcp dst-port=${q(ports)} comment=${fwLabel}`, '  }', '}',
+    '  } else={', `    /ip firewall filter add chain=input action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} protocol=tcp dst-port=${q(ports)} comment=${fwLabel}`, '  }',
+    '} else={',
+    `  /ip firewall filter set [find where comment=${fwLabel}] in-interface=${iface} src-address=${q(`${t.localIp}/32`)} protocol=tcp dst-port=${q(ports)}`,
+    '}',
     `:if ([:len [/ip firewall filter find where comment=${q(`Sumtech VPN forward ${t.id}`)}]] = 0) do={`,
     `  /ip firewall filter add chain=forward action=accept in-interface=${iface} src-address=${q(`${t.localIp}/32`)} connection-nat-state=dstnat comment=${q(`Sumtech VPN forward ${t.id}`)} place-before=0`,
+    '} else={',
+    `  /ip firewall filter set [find where comment=${q(`Sumtech VPN forward ${t.id}`)}] in-interface=${iface} src-address=${q(`${t.localIp}/32`)} connection-nat-state=dstnat`,
     '}');
 
   // Auto-recuperacion: si el equipo pierde contacto con el hub (cambio de WAN,
