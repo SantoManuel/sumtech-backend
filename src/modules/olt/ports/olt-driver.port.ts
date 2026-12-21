@@ -625,6 +625,14 @@ export interface IOltDriver {
    * los fabricantes tienen comandos de solo lectura equivalentes todavía.
    */
   getAuthorizedOnus?(params: OltConnectionParams, ponInterface: string): Promise<DiscoveredAuthorizedOnu[]>;
+  /**
+   * Busca si un serial ya está autorizado en CUALQUIER parte de la OLT, sin
+   * escopar a un puerto -- opcional, igual que `getAuthorizedOnus`. Usado
+   * como verificación de seguridad antes de autorizar una ONU "sin
+   * configurar" que en realidad ya podría estar autorizada en otro índice
+   * (ver incidente HWTC25E66F9D, `ZteC320Driver.findOnuBySerial`).
+   */
+  findOnuBySerial?(params: OltConnectionParams, serialNumber: string): Promise<{ ponInterface: string; onuIndex: string; onuId: number } | null>;
   getOnuSlotIdentity?(params: OltConnectionParams, ponInterface: string, onuId: number): Promise<string | null>;
   /**
    * VLANs REALES (tag/untag) ya configuradas en una interfaz física (ver

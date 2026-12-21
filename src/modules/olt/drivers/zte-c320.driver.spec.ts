@@ -39,12 +39,16 @@ describe('ZteC320Driver', () => {
     it.each([
       ['otro serial', fixture.replace('HWTC5F4A209A', 'HWTC00000000')],
     ])('bloquea %s sin ejecutar comandos de configuración', async (_case, output) => {
-      const executeCommand = jest.fn().mockResolvedValue(output);
+      const executeCommand = jest.fn().mockImplementation((cmd: string) =>
+        Promise.resolve(cmd.startsWith('show gpon onu by sn') ? '' : output));
       const close = jest.fn();
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({ connectAndLogin: jest.fn(), executeCommand, close });
       const result = await driver.authorizeOnu(params, config);
       expect(result.ok).toBe(false);
-      expect(executeCommand).toHaveBeenCalledTimes(1);
+      // +1 vs. antes: ahora hay una verificación previa de "¿este serial ya
+      // está autorizado en otro lado?" (show gpon onu by sn) antes de la
+      // comprobación de ocupación del slot destino.
+      expect(executeCommand).toHaveBeenCalledTimes(2);
       expect(close).toHaveBeenCalled();
     });
 
@@ -55,18 +59,46 @@ describe('ZteC320Driver', () => {
       ['fila duplicada', fixture + '\ngpon-onu_1/2/1:1 ZTE-F660 sn SN:HWTC5F4A209A ready'],
       ['otra interfaz', fixture.replace('gpon-onu_1/2/1:1', 'gpon-onu_1/2/10:1')],
     ])('trata %s como ocupación desconocida y continúa', async (_case, output) => {
-      const executeCommand = jest.fn().mockImplementation((cmd: string) => Promise.resolve(cmd.startsWith('show gpon onu baseinfo') ? output : '%Error 20202: Invalid input'));
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => Promise.resolve(
+        cmd.startsWith('show gpon onu by sn') ? '' : cmd.startsWith('show gpon onu baseinfo') ? output : '%Error 20202: Invalid input',
+      ));
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({ connectAndLogin: jest.fn(), executeCommand, close: jest.fn() });
       await driver.authorizeOnu(params, config);
-      expect(executeCommand.mock.calls[1][0]).toContain('show onu-type');
+      expect(executeCommand.mock.calls[2][0]).toContain('show onu-type');
     });
 
     it('acepta la identidad de la captura real y continúa con la verificación del perfil', async () => {
-      const executeCommand = jest.fn().mockImplementation((cmd: string) =>
-        Promise.resolve(cmd.startsWith('show gpon onu baseinfo') ? fixture : '%Error 20202: Invalid input'));
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => Promise.resolve(
+        cmd.startsWith('show gpon onu by sn') ? '' : cmd.startsWith('show gpon onu baseinfo') ? fixture : '%Error 20202: Invalid input',
+      ));
       jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({ connectAndLogin: jest.fn(), executeCommand, close: jest.fn() });
       await driver.authorizeOnu(params, config);
-      expect(executeCommand.mock.calls[1][0]).toContain('show onu-type');
+      expect(executeCommand.mock.calls[2][0]).toContain('show onu-type');
+    });
+
+    it('aborta ANTES de tocar nada si el serial ya está autorizado en OTRO índice de la OLT -- bug real confirmado (HWTC25E66F9D, 2026-12-21): una migración desde SmartOLT dejó la ONU autorizada-pero-deshabilitada en otro índice, y el alta nueva colisionaba con un error confuso varios comandos después', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) =>
+        Promise.resolve(cmd.startsWith('show gpon onu by sn') ? 'Search result\n-----------------\ngpon-onu_1/2/1:70' : 'OLT#'));
+      const close = jest.fn();
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({ connectAndLogin: jest.fn(), executeCommand, close });
+
+      const result = await driver.authorizeOnu(params, config); // config pide onuId: 1, no 70
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('gpon-onu_1/2/1:70');
+      expect(result.error).toContain('gpon-onu_1/2/1:1');
+      expect(executeCommand).toHaveBeenCalledTimes(1); // nunca llega a "onu <id> type ... sn ..."
+      expect(close).toHaveBeenCalled();
+    });
+
+    it('continúa normalmente si el serial ya existe pero EN EL MISMO índice solicitado (reautorización legítima)', async () => {
+      const executeCommand = jest.fn().mockImplementation((cmd: string) => Promise.resolve(
+        cmd.startsWith('show gpon onu by sn') ? 'Search result\n-----------------\ngpon-onu_1/2/1:1'
+          : cmd.startsWith('show gpon onu baseinfo') ? fixture : '%Error 20202: Invalid input',
+      ));
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({ connectAndLogin: jest.fn(), executeCommand, close: jest.fn() });
+      await driver.authorizeOnu(params, config); // config pide onuId: 1, igual al reportado
+      expect(executeCommand.mock.calls[2][0]).toContain('show onu-type');
     });
   });
 
@@ -786,6 +818,40 @@ describe('ZteC320Driver', () => {
     await expect(
       driver.getAuthorizedOnus({ host: '10.0.0.10', port: 23, username: 'admin', password: 'password' }, 'gpon-olt_1/9/9'),
     ).rejects.toThrow('no reconoce el puerto PON');
+  });
+
+  describe('findOnuBySerial() -- "show gpon onu by sn <serial>" (ver incidente HWTC25E66F9D)', () => {
+    it('devuelve la ubicación real cuando el serial SÍ está autorizado -- salida real capturada en vivo (V-Pando#, 2026-12-21)', async () => {
+      const executeCommand = jest.fn().mockResolvedValue('V-Pando#\nSearch result          \n-----------------\ngpon-onu_1/1/16:70\nV-Pando#');
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand,
+        close: jest.fn(),
+      });
+
+      const result = await driver.findOnuBySerial(
+        { host: '10.0.0.10', port: 23, username: 'admin', password: 'password' },
+        'HWTC25E66F9D',
+      );
+
+      expect(result).toEqual({ ponInterface: 'gpon-olt_1/1/16', onuIndex: 'gpon-onu_1/1/16:70', onuId: 70 });
+      expect(executeCommand).toHaveBeenCalledWith('show gpon onu by sn HWTC25E66F9D');
+    });
+
+    it('devuelve null cuando el serial no se encuentra', async () => {
+      jest.spyOn<any, any>(driver, 'createSession').mockReturnValue({
+        connectAndLogin: jest.fn().mockResolvedValue(undefined),
+        executeCommand: jest.fn().mockResolvedValue('V-Pando#\nSearch result\n-----------------\nV-Pando#'),
+        close: jest.fn(),
+      });
+
+      const result = await driver.findOnuBySerial(
+        { host: '10.0.0.10', port: 23, username: 'admin', password: 'password' },
+        'NOEXISTE0000',
+      );
+
+      expect(result).toBeNull();
+    });
   });
 
   describe('parseOnuRunningConfig / getOnuRunningConfig', () => {
@@ -3431,7 +3497,10 @@ Profile name  :SMARTOLT-VOIPMNG-10M
 
     expect(result.ok).toBe(true);
     const calledCommands = executeCommand.mock.calls.map((c) => c[0]);
-    expect(calledCommands.indexOf('show onu-type gpon HUAWEY-HG8546M')).toBe(1);
+    // Índice 2, no 1: el comando 0 es la verificación de seguridad "¿este
+    // serial ya está autorizado en otro lado?" (show gpon onu by sn), y el 1
+    // es "show gpon onu baseinfo" (comprobación de ocupación del slot).
+    expect(calledCommands.indexOf('show onu-type gpon HUAWEY-HG8546M')).toBe(2);
     // Decisión de negocio (2026-10-29): ya NO se crea el onu-type aquí si
     // falta -- authorizeOnu() nunca debe mandar "onu-type-if ...".
     expect(calledCommands).not.toContain('onu-type-if HUAWEY-HG8546M eth_0/1-4');

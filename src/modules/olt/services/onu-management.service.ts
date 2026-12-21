@@ -503,9 +503,53 @@ export class OnuManagementService {
       this.callDriver(() => driver.getUnconfiguredOnus(connParams)),
     );
 
+    // Verificación cruzada (incidente real HWTC25E66F9D, 2026-12-21): un
+    // serial que la OLT reporta en "show gpon onu uncfg" puede en realidad
+    // YA estar autorizado en OTRO índice del mismo puerto -- típico de una
+    // migración desde otro sistema (ej. SmartOLT) donde el canal quedó
+    // deshabilitado ("shutdown"), pero el ONU sigue físicamente detectado.
+    // Sin este cruce, Sumtech lo mostraba como "nuevo" en la Bandeja Sin
+    // Configurar, y autorizarlo intentaba registrar el mismo serial una
+    // segunda vez: la OLT rechazaba el duplicado sin un mensaje claro, y el
+    // fallo real solo se veía varios comandos después (ver
+    // ZteC320Driver.authorizeOnu(), verificación equivalente del lado del
+    // driver). Se consulta una vez por puerto PON distinto entre lo
+    // descubierto, no una vez por ONU.
+    const authorizedBySerial = new Map<string, DiscoveredAuthorizedOnu>();
+    if (driver.getAuthorizedOnus && discovered.length > 0) {
+      const ponInterfaces = new Set(discovered.map((item) => item.ponInterface));
+      for (const ponInterface of ponInterfaces) {
+        try {
+          const authorized = await withOltTelnetLock(olt.id, () =>
+            this.callDriver(() => driver.getAuthorizedOnus!(connParams, ponInterface)),
+          );
+          for (const auth of authorized) authorizedBySerial.set(auth.serialNumber, auth);
+        } catch (err: any) {
+          this.logger.warn(
+            `[diag] scanUnconfiguredOnus: no se pudo verificar ONUs ya autorizadas en ${ponInterface} (se tratarán como sin configurar por ahora): ${err.message}`,
+          );
+        }
+      }
+    }
+    const trulyUnconfigured = discovered.filter((item) => !authorizedBySerial.has(item.serialNumber));
+    const alreadyAuthorized = discovered.filter((item) => authorizedBySerial.has(item.serialNumber));
+
     const savedOnus: OnuEntity[] = [];
 
-    for (const item of discovered) {
+    if (alreadyAuthorized.length > 0) {
+      const byPort = new Map<string, DiscoveredAuthorizedOnu[]>();
+      for (const item of alreadyAuthorized) {
+        const real = authorizedBySerial.get(item.serialNumber)!;
+        if (!byPort.has(real.ponInterface)) byPort.set(real.ponInterface, []);
+        byPort.get(real.ponInterface)!.push(real);
+      }
+      for (const [ponInterfaceName, items] of byPort) {
+        const ponIface = await this.ifaceRepository.findOneBy({ oltId: olt.id, name: ponInterfaceName });
+        savedOnus.push(...(await this.persistAuthorizedOnus(olt, ponIface, items)));
+      }
+    }
+
+    for (const item of trulyUnconfigured) {
       const existing = await this.onuRepository.findOneBy({
         oltId: olt.id,
         serialNumber: item.serialNumber,
@@ -604,9 +648,16 @@ export class OnuManagementService {
       status: 'SUCCESS',
       message:
         `[${olt.vendor}] Escaneo de ONUs sin configurar en OLT "${olt.name}": ${discovered.length} detectadas` +
+        `${alreadyAuthorized.length > 0 ? `, ${alreadyAuthorized.length} ya autorizada(s) en otro índice (importada(s) en vez de marcarse sin configurar)` : ''}` +
         `${staleUnconfigured.length > 0 ? `, ${staleUnconfigured.length} obsoleta(s) limpiada(s)` : ''}.`,
       actorUserId,
-      rawDetails: { oltId: olt.id, vendor: olt.vendor, driverName: driver.constructor.name, operation: 'scanUnconfiguredOnus' },
+      rawDetails: {
+        oltId: olt.id,
+        vendor: olt.vendor,
+        driverName: driver.constructor.name,
+        operation: 'scanUnconfiguredOnus',
+        alreadyAuthorizedCount: alreadyAuthorized.length,
+      },
     });
 
     return savedOnus;
@@ -672,6 +723,30 @@ export class OnuManagementService {
     for (const item of discovered) {
       const existing = await this.onuRepository.findOneBy({ oltId: olt.id, serialNumber: item.serialNumber });
       if (existing) {
+        // Corrige una fila mal clasificada (ver scanUnconfiguredOnus(),
+        // incidente HWTC25E66F9D): "sin configurar" nunca es un estado real
+        // y legítimo que deba preservarse -- si la OLT ya reporta este
+        // serial como autorizado en algún lado, la fila "UNCONFIGURED" era
+        // un error de clasificación (típico de una migración, ej. SmartOLT,
+        // con el canal deshabilitado), no una ONU nueva. Se promueve al
+        // estado/índice real en vez de dejarla sin configurar para siempre.
+        // Cualquier otro estado existente (ACTIVE/BLOCKED/OFFLINE) sigue sin
+        // tocarse jamás acá -- mismo contrato documentado arriba.
+        if (existing.status === 'UNCONFIGURED') {
+          await this.onuRepository.update(existing.id, {
+            onuIndex: item.onuIndex,
+            ...(ponIface ? { ponInterfaceId: ponIface.id } : {}),
+            vendor: existing.vendor || item.vendor,
+            name: existing.name || item.name,
+            description: existing.description || item.description,
+            status: item.adminState === 'DISABLE' ? 'BLOCKED' : 'ACTIVE',
+            detectedBy: 'OLT_IMPORT',
+            lastSeenAt: new Date(),
+          });
+          const promoted = await this.onuRepository.findOneBy({ id: existing.id });
+          if (promoted) imported.push(promoted);
+          continue;
+        }
         if ((!existing.name && item.name) || (!existing.description && item.description)) {
           await this.onuRepository.update(existing.id, {
             name: existing.name || item.name,

@@ -63,6 +63,7 @@ import {
   getVlanConfigForInterfaceWithSession,
   getUnconfiguredOnusWithSession,
   getAuthorizedOnusWithSession,
+  findOnuBySerialWithSession,
   getOnuRunningConfigWithSession,
   updateOnuOltInfoWithSession,
   getOnuOpticalPowerWithSession,
@@ -319,6 +320,23 @@ export class ZteC320Driver implements IOltDriver {
   }
 
   /**
+   * Busca si un serial ya está autorizado en cualquier parte de la OLT --
+   * ver `findOnuBySerialWithSession` para el incidente real que motivó esto.
+   */
+  async findOnuBySerial(
+    params: OltConnectionParams,
+    serialNumber: string,
+  ): Promise<{ ponInterface: string; onuIndex: string; onuId: number } | null> {
+    const session = this.createSession(params);
+    try {
+      await session.connectAndLogin();
+      return await findOnuBySerialWithSession(session, serialNumber);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
    * Parsea name y description de la salida de "show running-config interface gpon-onu_X/Y/Z:ID".
    */
   /** Expuesto como método público porque las pruebas lo ejercitan directo (`driver.parseOnuRunningConfig(...)`) sin pasar por una sesión Telnet mock. */
@@ -567,6 +585,25 @@ export class ZteC320Driver implements IOltDriver {
         throw new Error('Ubicación o serial de ONU inválido para comprobar ocupación física.');
       }
       let target = config.ponInterface.replace('gpon-olt_', 'gpon-onu_') + `:${config.onuId}`;
+
+      // Verificación de seguridad (incidente real HWTC25E66F9D, 2026-12-21,
+      // ver findOnuBySerialWithSession): antes de tocar nada, confirmar que
+      // este serial no esté YA autorizado en OTRO índice de la OLT -- típico
+      // de una migración desde otro sistema (ej. SmartOLT) donde el ONU
+      // sigue registrado, solo deshabilitado. Sin esto, el script intentaba
+      // registrar el mismo serial dos veces bajo un ID nuevo: la OLT
+      // rechazaba el duplicado sin un mensaje claro, y el fallo real solo se
+      // veía varios comandos después, al entrar a una sub-interfaz que nunca
+      // llegó a crearse.
+      const existingElsewhere = await findOnuBySerialWithSession(session, config.serialNumber);
+      if (existingElsewhere && existingElsewhere.onuIndex !== target) {
+        throw new Error(
+          `Esta ONU (serial ${config.serialNumber}) ya está autorizada en la OLT en ${existingElsewhere.onuIndex}, no en ${target}. ` +
+            'Probablemente quedó así de una migración anterior (ej. SmartOLT) con el canal deshabilitado. ' +
+            'Sincroniza el inventario ("Escanear ONUs sin configurar") o revisa/reactívala en su índice real antes de autorizar de nuevo.',
+        );
+      }
+
       const slotStatus = await this.readOnuSlotStatus(session, config.ponInterface, config.onuId);
       if (slotStatus.status === 'OCCUPIED' && slotStatus.serial.toUpperCase() !== config.serialNumber.toUpperCase()) {
         if (!config.autoAllocateOnuId) {

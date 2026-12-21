@@ -316,6 +316,41 @@ export async function getAuthorizedOnusWithSession(
 }
 
 /**
+ * Busca si un serial ya está autorizado en CUALQUIER parte de la OLT (no
+ * escopado a un puerto PON), vía `show gpon onu by sn <serial>`. Null si no
+ * se encuentra.
+ *
+ * Incidente real (HWTC25E66F9D, 2026-12-21, OLT_Villarpando_Magueyal): una
+ * ONU migrada desde SmartOLT seguía autorizada en la OLT en
+ * gpon-onu_1/1/16:70 (deshabilitada -- "shutdown" -- por el bloqueo
+ * heredado), pero `show gpon onu uncfg` la reportó también como "sin
+ * configurar" bajo un índice distinto. Sumtech la mostró como ONU nueva;
+ * autorizarla intentó registrar el MISMO serial por segunda vez bajo un ID
+ * libre (7) -- la OLT rechazó el duplicado sin un mensaje claro, y el
+ * fallo real solo se vio comandos después, al entrar a una sub-interfaz que
+ * nunca llegó a crearse. Esta consulta se usa en dos lugares: (1)
+ * `ZteC320Driver.authorizeOnu()`, como verificación de seguridad antes de
+ * intentar un alta nueva: si el serial ya existe en un índice DISTINTO al
+ * destino, aborta con un mensaje claro en vez de colisionar a ciegas; (2)
+ * `OnuManagementService.scanUnconfiguredOnus()`, para no clasificar como
+ * "sin configurar" un serial que la OLT ya tiene autorizado en otro lado.
+ */
+export async function findOnuBySerialWithSession(
+  session: ZteSessionLike,
+  serialNumber: string,
+): Promise<{ ponInterface: string; onuIndex: string; onuId: number } | null> {
+  const output = await session.executeCommand(`show gpon onu by sn ${serialNumber}`);
+  const match = output.match(/gpon-onu_(\d+)\/(\d+)\/(\d+):(\d+)/i);
+  if (!match) return null;
+  const [, shelf, slot, port, idStr] = match;
+  return {
+    ponInterface: `gpon-olt_${shelf}/${slot}/${port}`,
+    onuIndex: `gpon-onu_${shelf}/${slot}/${port}:${idStr}`,
+    onuId: Number(idStr),
+  };
+}
+
+/**
  * Consulta la configuración activa de una sub-interfaz de ONU (ej. gpon-onu_1/2/15:1)
  * para extraer name (cliente) y description (zona/fecha) directamente de la OLT.
  *

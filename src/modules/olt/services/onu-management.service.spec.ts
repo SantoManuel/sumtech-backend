@@ -633,7 +633,7 @@ describe('OnuManagementService', () => {
       expect(onuRepo.save).toHaveBeenCalledWith(expect.objectContaining({ status: 'BLOCKED' }));
     });
 
-    it('nunca toca una ONU que ya existe en nuestra base (por serial)', async () => {
+    it('nunca toca una ONU que ya existe en nuestra base con un estado real (ACTIVE/BLOCKED/OFFLINE)', async () => {
       zteDriver.getAuthorizedOnus.mockResolvedValue([
         {
           ponInterface: 'gpon-olt_1/2/1',
@@ -644,13 +644,37 @@ describe('OnuManagementService', () => {
           phaseState: 'working',
         },
       ]);
-      onuRepo.findOneBy.mockResolvedValue(mockOnu); // ya existe
+      onuRepo.findOneBy.mockResolvedValue({ ...mockOnu, status: 'ACTIVE' }); // ya existe, ya clasificada
 
       const result = await service.scanAuthorizedOnus('olt-uuid-1', 'gpon-olt_1/2/1', 'admin-id');
 
       expect(result).toHaveLength(0);
       expect(onuRepo.create).not.toHaveBeenCalled();
       expect(onuRepo.save).not.toHaveBeenCalled();
+      expect(onuRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('promueve (en vez de ignorar para siempre) una fila "UNCONFIGURED" existente al estado/índice real que la OLT reporta -- bug real confirmado (HWTC25E66F9D, 2026-12-21): una ONU migrada de SmartOLT, autorizada pero deshabilitada, seguía mostrándose como "sin configurar"', async () => {
+      zteDriver.getAuthorizedOnus.mockResolvedValue([
+        {
+          ponInterface: 'gpon-olt_1/2/1',
+          onuIndex: 'gpon-onu_1/2/1:70',
+          serialNumber: 'ZTEGC0123456',
+          vendor: 'ZTE',
+          adminState: 'DISABLE',
+          phaseState: 'OffLine',
+        },
+      ]);
+      onuRepo.findOneBy.mockResolvedValue(mockOnu); // ya existe, pero status: 'UNCONFIGURED'
+
+      const result = await service.scanAuthorizedOnus('olt-uuid-1', 'gpon-olt_1/2/1', 'admin-id');
+
+      expect(onuRepo.update).toHaveBeenCalledWith(
+        mockOnu.id,
+        expect.objectContaining({ onuIndex: 'gpon-onu_1/2/1:70', status: 'BLOCKED' }),
+      );
+      expect(onuRepo.create).not.toHaveBeenCalled();
+      expect(result).toHaveLength(1);
     });
 
     it('lanza 501 DRIVER_NOT_IMPLEMENTED si el fabricante no tiene getAuthorizedOnus (ej. HiOSO)', async () => {
