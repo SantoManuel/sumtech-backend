@@ -50,6 +50,7 @@ export type RouterOsClientLike = Pick<
   | 'listNatRules'
   | 'removeFirewallNatRule'
   | 'getNatRuleStats'
+  | 'ensureWireguardPeerAllowedAddress'
   | 'ensureFirewallBaseline'
   | 'findFilterRuleByComment'
   | 'listFilterRules'

@@ -15,6 +15,17 @@ import { VpnTunnelsService } from './vpn-tunnels.service';
 
 const TR069_ACS_PORT = '7547';
 
+/** Extrae el host de `acs_url` (ej. "http://10.46.69.1:7547" -> "10.46.69.1"). */
+function acsHostFromUrl(acsUrl: string): string {
+  try {
+    const host = new URL(acsUrl).hostname;
+    if (!host) throw new Error('empty host');
+    return host;
+  } catch {
+    throw new BadRequestException(`La URL del ACS ("${acsUrl}") no es válida -- corrígela en la Red TR-069 antes de asegurar el puente.`);
+  }
+}
+
 export interface Tr069BridgeCandidateVlan {
   nodeVlanId: string;
   vlanNumericId: number;
@@ -134,6 +145,24 @@ export class Tr069BridgeService {
     return { id: network.id, name: network.name, acsUrl: network.acsUrl, onuCount };
   }
 
+  /**
+   * Igual que `linkedTr069Network`, pero exige que exista -- usado por
+   * `ensure()` para construir el dst-nat con la IP REAL del ACS. Antes el
+   * dst-nat usaba por error la IP del propio gateway de la VLAN (`bridgeIp`),
+   * que nunca coincide con el tráfico real de las ONUs (ver incidente
+   * villarpando-magueyal: la regla quedaba con 0 paquetes para siempre).
+   */
+  private async requireLinkedTr069Network(vlanId: string): Promise<Tr069NetworkEntity> {
+    const network = await this.tr069Networks.findOneBy({ vlanId });
+    if (!network) {
+      throw new BadRequestException(
+        'Esta VLAN no tiene una Red TR-069 vinculada (con la URL real del ACS). ' +
+          'Vincúlala en "Redes TR-069" antes de asegurar el puente.',
+      );
+    }
+    return network;
+  }
+
   async status(tunnelId: string, nodeVlanId?: string): Promise<Tr069BridgeStatus> {
     const tunnel = await this.ownedTunnel(tunnelId);
     const node = await this.node(tunnel.nodeId!);
@@ -208,13 +237,15 @@ export class Tr069BridgeService {
     const networkCidr = networkAddressFromGatewayCidr(nodeVlan.gatewayCidr!);
     const comments = bridgeComments(tunnel.id, nodeVlan.vlan.vlanId);
     const client = await this.clientResolver.resolveClient(node);
+    const tr069Network = await this.requireLinkedTr069Network(nodeVlan.vlanId);
+    const acsIp = acsHostFromUrl(tr069Network.acsUrl);
 
     try {
       if (!(await client.findNatRuleByComment(comments.dstNat))) {
         await client.addFirewallNatRule({
           chain: 'dstnat',
           action: 'dst-nat',
-          'dst-address': bridgeIp,
+          'dst-address': acsIp,
           'dst-port': TR069_ACS_PORT,
           protocol: 'tcp',
           'to-addresses': tunnel.localIp,
@@ -238,13 +269,25 @@ export class Tr069BridgeService {
       await this.tunnels.update({ id: tunnel.id, tenantId: this.tenant.getTenantId() }, { allowedIps: Array.from(existingAllowedIps).join(',') });
       await this.vpnTunnels.apply(tunnel.id, actorUserId);
 
+      // El `allowedIps` de arriba solo gobierna el peer del HUB (lo que el
+      // servidor VPN acepta/enruta hacia este nodo). El propio MikroTik del
+      // nodo tiene SU peer, con SU `allowed-address` -- y WireGuard descarta
+      // en silencio cualquier paquete saliente cuyo destino no esté ahí,
+      // sin importar lo que diga la tabla de rutas. `vpn-script.ts` solo le
+      // asigna la IP de gestión del túnel (`localIp/32`); sin este paso, el
+      // dst-nat de arriba reescribe el destino correctamente pero el router
+      // nunca llega a enviarlo por el túnel (ver incidente villarpando-magueyal).
+      if (tunnel.type === 'WIREGUARD') {
+        await client.ensureWireguardPeerAllowedAddress(tunnel.interfaceName, `${acsIp}/32`);
+      }
+
       await this.deviceOperationLogger.logEvent({
         nodeId: node.id,
         eventType: 'COMMAND',
         status: 'SUCCESS',
-        message: `Puente TR-069 asegurado en "${node.name}" (VLAN ${nodeVlan.vlan.vlanId}: ${bridgeIp} -> ${tunnel.localIp}:${TR069_ACS_PORT} vía ${tunnel.interfaceName}).`,
+        message: `Puente TR-069 asegurado en "${node.name}" (VLAN ${nodeVlan.vlan.vlanId}: ACS ${acsIp}:${TR069_ACS_PORT} -> ${tunnel.localIp}:${TR069_ACS_PORT} vía ${tunnel.interfaceName}).`,
         actorUserId,
-        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, bridgeIp, networkCidr, operation: 'tr069BridgeEnsure' },
+        rawDetails: { tunnelId: tunnel.id, nodeId: node.id, nodeVlanId: nodeVlan.id, bridgeIp, acsIp, networkCidr, operation: 'tr069BridgeEnsure' },
       });
     } catch (err: any) {
       await this.deviceOperationLogger.logEvent({

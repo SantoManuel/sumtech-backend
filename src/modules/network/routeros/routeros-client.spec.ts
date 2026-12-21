@@ -642,6 +642,37 @@ describe('RouterOsClient', () => {
     });
   });
 
+  describe('ensureWireguardPeerAllowedAddress', () => {
+    it('agrega la red extra al allowed-address existente del peer, sin pisar lo que ya tenía', async () => {
+      http.get.mockResolvedValue({ data: [{ '.id': '*3', interface: 'wg-d8d9c2e7', 'allowed-address': '10.254.0.1/32' }] });
+      http.patch.mockResolvedValue({ data: {} });
+
+      await client.ensureWireguardPeerAllowedAddress('wg-d8d9c2e7', '10.46.69.1/32');
+
+      expect(http.patch).toHaveBeenCalledWith(
+        'https://10.10.0.1:8729/rest/interface/wireguard/peers/*3',
+        { 'allowed-address': '10.254.0.1/32,10.46.69.1/32' },
+        expect.anything(),
+      );
+    });
+
+    it('no hace nada si el peer ya incluye esa red (idempotente)', async () => {
+      http.get.mockResolvedValue({ data: [{ '.id': '*3', interface: 'wg-d8d9c2e7', 'allowed-address': '10.254.0.1/32,10.46.69.1/32' }] });
+
+      await client.ensureWireguardPeerAllowedAddress('wg-d8d9c2e7', '10.46.69.1/32');
+
+      expect(http.patch).not.toHaveBeenCalled();
+    });
+
+    it('no hace nada si el peer de esa interfaz todavía no existe (lo crea el script de instalación)', async () => {
+      http.get.mockResolvedValue({ data: [{ '.id': '*9', interface: 'wg-otro', 'allowed-address': '10.254.0.2/32' }] });
+
+      await client.ensureWireguardPeerAllowedAddress('wg-d8d9c2e7', '10.46.69.1/32');
+
+      expect(http.patch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('ensureFirewallBaseline', () => {
     it('crea las 2 reglas base (established/related + drop invalid) si no existen', async () => {
       http.get.mockResolvedValue({ data: [] });

@@ -526,6 +526,10 @@ export class RouterOsBinaryClient implements RouterOsClientLike {
     throw this.unsupportedOperation('getNatRuleStats');
   }
 
+  async ensureWireguardPeerAllowedAddress(interfaceName: string, extraCidr: string): Promise<void> {
+    throw this.unsupportedOperation('ensureWireguardPeerAllowedAddress');
+  }
+
   async ensureFirewallBaseline(): Promise<void> {
     throw this.unsupportedOperation('ensureFirewallBaseline');
   }

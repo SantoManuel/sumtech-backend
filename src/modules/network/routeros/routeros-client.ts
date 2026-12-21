@@ -1595,6 +1595,45 @@ export class RouterOsClient {
   }
 
   /**
+   * Asegura que el `allowed-address` del peer WireGuard identificado por su
+   * interfaz incluya una red/host extra, sin pisar lo que ya tuviera --
+   * necesario porque WireGuard filtra el tráfico saliente por cryptokey
+   * routing: aunque la tabla de rutas del router diga que un destino sale
+   * por esta interfaz, si ese destino no está en el `allowed-address` del
+   * peer, el paquete se descarta en silencio antes de cifrarlo (ver incidente
+   * villarpando-magueyal: el puente TR-069 nunca llegaba a GenieACS aunque
+   * el dst-nat y la ruta estuvieran bien, porque al peer solo se le asignaba
+   * su propia IP de gestión en `vpn-script.ts`). No-op si el peer todavía no
+   * existe (lo crea el script de instalación del túnel) o si ya incluye esa
+   * red -- idempotente, pensado para llamarse en cada "Asegurar puente TR-069".
+   */
+  async ensureWireguardPeerAllowedAddress(interfaceName: string, extraCidr: string): Promise<void> {
+    let response;
+    try {
+      response = await this.http.get(this.buildUrl('interface/wireguard/peers'), this.buildRequestConfig());
+    } catch (error) {
+      throw new Error(this.describeError(error));
+    }
+    const results = Array.isArray(response.data) ? response.data : [];
+    const peer = results.find((entry: any) => entry?.interface === interfaceName);
+    if (!peer) return;
+
+    const existing = String(peer['allowed-address'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (existing.includes(extraCidr)) return;
+
+    const merged = [...new Set([...existing, extraCidr])].join(',');
+    try {
+      await this.http.patch(
+        this.buildUrl(`interface/wireguard/peers/${encodeURIComponent(peer['.id'])}`),
+        { 'allowed-address': merged },
+        this.buildRequestConfig(),
+      );
+    } catch (error) {
+      throw new Error(this.describeError(error));
+    }
+  }
+
+  /**
    * Asegura la regla de NAT masquerade de salida hacia Internet (idempotente
    * por `comment` — a diferencia de `addFirewallNatRule`, que no verifica
    * nada antes de insertar). Sin esto, ningún cliente detrás del router
