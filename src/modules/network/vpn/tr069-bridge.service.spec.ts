@@ -123,6 +123,17 @@ describe('Tr069BridgeService', () => {
     await expect(service.ensure(tunnel.id)).rejects.toThrow(/VLAN de gestión/);
   });
 
+  it('bug real (2026-12-22, Azua-Centro): sin nodeVlanId explícito, SÍ usa la única VLAN sincronizada aunque no sea tipo TR-069 -- antes fallaba con "no tiene ninguna VLAN sincronizada" pese a tener una (la UI ya aclara que el tipo no importa)', async () => {
+    nodeVlanRepo.find.mockResolvedValue([mgmtNodeVlan]);
+    const result = await service.ensure(tunnel.id, 'actor-1');
+    expect(result.availableVlans).toEqual([
+      { nodeVlanId: 'nv-46', vlanNumericId: 46, vlanName: 'VLAN46', vlanType: 'MGMT', gatewayCidr: '10.15.156.1/22' },
+    ]);
+    expect(client.addFirewallNatRule).toHaveBeenCalledWith(expect.objectContaining({
+      comment: 'sumtech-tr069-bridge-34ebb9f1-46',
+    }));
+  });
+
   it('creates both NAT rules once (dst-nat targeting the REAL ACS IP, not the bridge gateway), widens allowedIps preserving the existing /32, and reapplies the tunnel', async () => {
     const result = await service.ensure(tunnel.id, 'actor-1');
 

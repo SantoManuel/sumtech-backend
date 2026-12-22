@@ -105,13 +105,22 @@ export class Tr069BridgeService {
     return rows.filter((row) => Boolean(row.gatewayCidr) && Boolean(row.vlan));
   }
 
+  /**
+   * Sin `nodeVlanId` explícito, prefiere una VLAN tipo TR069 si existe, pero
+   * NO lo exige -- el puente puede reutilizar cualquier VLAN ya sincronizada
+   * del nodo (así lo dice la propia UI: "no hace falta que sea tipo
+   * TR-069"). Bug real (2026-12-22): antes, si la única VLAN sincronizada
+   * era de otro tipo (ej. INTERNET), este fallback devolvía `null` y el
+   * error resultante ("no tiene ninguna VLAN de gestión sincronizada") era
+   * engañoso -- sí había una, solo que de un tipo que este fallback ignoraba.
+   */
   private resolveVlan(candidates: NetworkNodeVlanEntity[], nodeVlanId?: string): NetworkNodeVlanEntity | null {
     if (nodeVlanId) {
       const match = candidates.find((row) => row.id === nodeVlanId);
       if (!match) throw new BadRequestException('Esa VLAN no está sincronizada en este nodo, o no tiene IP de gateway configurada.');
       return match;
     }
-    return candidates.find((row) => row.vlan.type === 'TR069') || null;
+    return candidates.find((row) => row.vlan.type === 'TR069') || candidates[0] || null;
   }
 
   private toCandidateView(row: NetworkNodeVlanEntity): Tr069BridgeCandidateVlan {
