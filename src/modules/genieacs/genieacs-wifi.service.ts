@@ -128,6 +128,83 @@ export class GenieAcsWifiService {
     }
   }
 
+  /**
+   * Enciende/apaga el radio WiFi de un CPE (ambas bandas juntas -- ver
+   * decisión de alcance v1 en GenieAcsClient.setWifiRadioEnabled). Comparte
+   * el mismo rate-limit que el cambio de SSID/clave (`lastWifiChangeAt`):
+   * ambas acciones tocan el mismo radio físico, no hay razón real para
+   * cooldowns independientes.
+   */
+  async toggleWifiRadio(
+    genieacsDeviceId: string,
+    enabled: boolean,
+    actor: 'CLIENTE' | 'STAFF' = 'STAFF',
+    contractId?: string,
+    existingDevice?: GenieAcsDeviceEntity | null,
+  ): Promise<{ wifiEnabled: boolean }> {
+    if (!this.client) {
+      throw new ServiceUnavailableException('El servicio de gestión de red no está disponible en este momento.');
+    }
+
+    let device = existingDevice;
+    if (device === undefined && this.deviceRepository?.findOneBy) {
+      if (contractId && isValidContractUuid(contractId)) {
+        device = await this.deviceRepository.findOneBy({ contractId });
+      }
+      if (!device) {
+        device = await this.deviceRepository.findOneBy({ genieacsDeviceId });
+      }
+    }
+
+    if (device?.lastWifiChangeAt) {
+      const elapsedMs = Date.now() - device.lastWifiChangeAt.getTime();
+      if (elapsedMs < WIFI_CHANGE_RATE_LIMIT_MS) {
+        const waitMinutes = Math.ceil((WIFI_CHANGE_RATE_LIMIT_MS - elapsedMs) / 60000);
+        throw new ConflictException(
+          `Ya cambiaste el WiFi de este equipo hace poco. Esperá ${waitMinutes} minuto(s) antes de volver a intentarlo.`,
+        );
+      }
+    }
+
+    const oldEnabled = device?.wifiEnabled ?? undefined;
+    const rawContractId = contractId || device?.contractId;
+    const resolvedContractId = isValidContractUuid(rawContractId) ? rawContractId : null;
+
+    try {
+      await this.identity?.verifyDeviceForWrite(genieacsDeviceId, resolvedContractId || undefined);
+      const status = await this.client.getDeviceStatus(genieacsDeviceId);
+      await this.client.setWifiRadioEnabled(genieacsDeviceId, status.isTR181, enabled, Boolean(status.ssid5g));
+
+      if (device) {
+        try {
+          device.wifiEnabled = enabled;
+          device.lastWifiChangeAt = new Date();
+          device.lastSyncError = null;
+          await this.deviceRepository.save(device);
+        } catch (dbErr: any) {
+          this.logger.warn(`No se pudo actualizar cache de GenieAcsDeviceEntity: ${dbErr?.message}`);
+        }
+      }
+
+      await this.recordRadioAudit(resolvedContractId, genieacsDeviceId, 'OK', undefined, oldEnabled, enabled, actor);
+      return { wifiEnabled: enabled };
+    } catch (error) {
+      if (error instanceof ConflictException || error instanceof ServiceUnavailableException || error instanceof NotFoundException) {
+        throw error;
+      }
+      const message = (error as Error).message;
+      if (device) {
+        try {
+          device.lastSyncError = message;
+          await this.deviceRepository.save(device);
+        } catch {}
+      }
+      await this.recordRadioAudit(resolvedContractId, genieacsDeviceId, 'ERROR', message, oldEnabled, enabled, actor);
+      this.logger.error(`Error cambiando el estado del radio WiFi del dispositivo ${genieacsDeviceId}: ${message}`);
+      throw new BadGatewayException(`No se pudo ${enabled ? 'encender' : 'apagar'} el WiFi: ${message}`);
+    }
+  }
+
   async changeWifiCredentials(
     contractId: string,
     credentials: WifiCredentialsInput,
@@ -169,6 +246,35 @@ export class GenieAcsWifiService {
       );
     } catch (auditErr: any) {
       this.logger.warn(`No se pudo guardar la auditoría de WiFi para ${genieacsDeviceId}: ${auditErr?.message}`);
+    }
+  }
+
+  private async recordRadioAudit(
+    contractId: string | null | undefined,
+    genieacsDeviceId: string,
+    result: 'OK' | 'ERROR',
+    errorMessage: string | undefined,
+    oldEnabled: boolean | undefined,
+    newEnabled: boolean,
+    actor: 'CLIENTE' | 'STAFF',
+  ): Promise<void> {
+    try {
+      const validContractId = isValidContractUuid(contractId) ? contractId : null;
+      await this.auditRepository.save(
+        this.auditRepository.create({
+          contractId: validContractId,
+          genieacsDeviceId,
+          action: 'WIFI_RADIO_TOGGLE',
+          actor,
+          result,
+          errorMessage,
+          parameterPath: 'WLANConfiguration.Enable',
+          oldValue: oldEnabled === undefined ? null : String(oldEnabled),
+          newValue: String(newEnabled),
+        }),
+      );
+    } catch (auditErr: any) {
+      this.logger.warn(`No se pudo guardar la auditoría del radio WiFi para ${genieacsDeviceId}: ${auditErr?.message}`);
     }
   }
 }

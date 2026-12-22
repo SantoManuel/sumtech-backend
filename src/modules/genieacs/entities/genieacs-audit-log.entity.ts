@@ -29,6 +29,7 @@ export class GenieAcsAuditLogEntity {
     type: 'enum',
     enum: [
       'WIFI_CHANGE',
+      'WIFI_RADIO_TOGGLE',
       'REBOOT',
       'FACTORY_RESET',
       'TR069_PARAMETER_CHANGE',
@@ -41,6 +42,7 @@ export class GenieAcsAuditLogEntity {
   })
   action:
     | 'WIFI_CHANGE'
+    | 'WIFI_RADIO_TOGGLE'
     | 'REBOOT'
     | 'FACTORY_RESET'
     | 'TR069_PARAMETER_CHANGE'

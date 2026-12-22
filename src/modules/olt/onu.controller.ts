@@ -31,6 +31,7 @@ import { CreateOnuAcsBatchDto } from './dto/batch-tr069-acs.dto';
 import { OnuAcsBatchService } from './services/onu-acs-batch.service';
 import { UpdateOnuOltInfoDto } from './dto/update-onu-olt-info.dto';
 import { StaffChangeWifiCredentialsDto } from '../genieacs/dto/staff-change-wifi-credentials.dto';
+import { ToggleOnuWifiRadioDto } from './dto/toggle-onu-wifi-radio.dto';
 
 @Controller('olt/onus')
 @UseGuards(AuthGuard, RolesGuard, SaasFeatureGuard, OltPermissionGuard)
@@ -403,6 +404,18 @@ export class OnuController {
     @Req() req: any,
   ) {
     return this.onuService.changeWifi(id, dto, req.user?.id);
+  }
+
+  @Patch(':id/wifi-radio')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
+  @RequireOltAction('CONFIGURE')
+  @OltIdFrom('ONU_ID_PARAM')
+  async toggleWifiRadio(
+    @Param('id') id: string,
+    @Body() dto: ToggleOnuWifiRadioDto,
+    @Req() req: any,
+  ) {
+    return this.onuService.toggleWifiRadio(id, dto.enabled, req.user?.id);
   }
 
   @Post(':id/wan-verify')

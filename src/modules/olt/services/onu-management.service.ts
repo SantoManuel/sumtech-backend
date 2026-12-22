@@ -412,6 +412,7 @@ export class OnuManagementService {
             tags: liveStatus.tags,
             ssid: liveStatus.ssid,
             ssid5g: liveStatus.ssid5g,
+            wifiEnabled: liveStatus.wifiEnabled,
           };
 
           if (onu.serviceConfig && onu.serviceConfig.cpeConfigStatus !== 'APPLIED') {
@@ -3495,6 +3496,75 @@ export class OnuManagementService {
       ssid: res.ssid,
       ssid5g: res.ssid5g,
       message: 'Configuración Wi-Fi enviada al equipo. El CPE se reiniciará brevemente para aplicar los cambios.',
+    };
+  }
+
+  async toggleWifiRadio(id: string, enabled: boolean, actorUserId?: string) {
+    return this.wanProvisioning.withMutation(id, () => this.performToggleWifiRadio(id, enabled, actorUserId));
+  }
+
+  private async performToggleWifiRadio(id: string, enabled: boolean, actorUserId?: string) {
+    const onu = await this.onuRepository.findOne({
+      where: { id },
+      relations: ['contract'],
+    });
+    if (!onu) {
+      throw new NotFoundException(`ONU no encontrada: ${id}`);
+    }
+    // Decisión de negocio: el toggle de WiFi no aplica a una ONU bloqueada
+    // (suspendida por falta de pago u otro motivo) -- no mezclar dos
+    // mecanismos de "apagar servicio" con dueños distintos.
+    if (onu.status !== 'ACTIVE') {
+      throw new BadRequestException(
+        'No se puede encender/apagar el WiFi de una ONU que no está activa (bloqueada o suspendida).',
+      );
+    }
+
+    let deviceId: string | undefined;
+    if (this.identity) {
+      const fullOnu = await this.findById(id);
+      await this.refreshManagementIdentity(fullOnu);
+      deviceId = (await this.identity.resolveOnu(id))?.deviceId;
+    } else {
+      deviceId = onu.genieacsDeviceId;
+
+      if (!deviceId && (onu.contractId || onu.contract?.id)) {
+        const contractId = onu.contractId || onu.contract?.id;
+        if (contractId) {
+          const genieAcsDevice = await this.genieAcsDeviceResolver.findByContractId(contractId);
+          if (genieAcsDevice?.genieacsDeviceId) {
+            deviceId = genieAcsDevice.genieacsDeviceId;
+            onu.genieacsDeviceId = deviceId;
+            await this.onuRepository.update(onu.id, { genieacsDeviceId: deviceId });
+          }
+        }
+      }
+
+      if (!this.identity && !deviceId && onu.serialNumber) {
+        deviceId = (await this.genieAcsDeviceResolver.resolveBySerialNumber(onu.serialNumber)) || undefined;
+        if (deviceId) {
+          onu.genieacsDeviceId = deviceId;
+          await this.onuRepository.update(onu.id, { genieacsDeviceId: deviceId });
+        }
+      }
+    }
+
+    if (!deviceId) {
+      throw new NotFoundException(
+        'Esta ONU aún no ha contactado a GenieACS ni tiene un Device ID registrado. Asegúrate de que el equipo esté conectado y reporte vía TR-069.',
+      );
+    }
+
+    const resolvedContractId = onu.contractId || onu.contract?.id;
+
+    const res = await this.genieAcsWifiService.toggleWifiRadio(deviceId, enabled, 'STAFF', resolvedContractId);
+
+    return {
+      success: true,
+      wifiEnabled: res.wifiEnabled,
+      message: enabled
+        ? 'Orden de encendido de WiFi enviada al equipo. El CPE se reiniciará brevemente para aplicar el cambio.'
+        : 'Orden de apagado de WiFi enviada al equipo. El CPE se reiniciará brevemente para aplicar el cambio.',
     };
   }
 }

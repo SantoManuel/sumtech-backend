@@ -43,6 +43,10 @@ export class GenieAcsDeviceEntity {
   @Column({ name: 'ssid_5g', type: 'varchar', length: 32, nullable: true })
   ssid5g?: string | null;
 
+  /** Último estado conocido del radio WiFi (ver GenieAcsWifiService.toggleWifiRadio) -- null si nunca se consultó/cambió. */
+  @Column({ name: 'wifi_enabled', type: 'boolean', nullable: true })
+  wifiEnabled?: boolean | null;
+
   @Column({ name: 'last_inform_at', type: 'timestamp with time zone', nullable: true })
   lastInformAt?: Date | null;
 

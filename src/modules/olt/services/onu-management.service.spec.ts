@@ -238,6 +238,7 @@ describe('OnuManagementService', () => {
 
     genieAcsWifiService = {
       changeWifiForDevice: jest.fn().mockResolvedValue({ ssid: 'NewWifi', ssid5g: 'NewWifi5G' }),
+      toggleWifiRadio: jest.fn().mockResolvedValue({ wifiEnabled: false }),
     };
 
     tenantContext = {
@@ -2788,6 +2789,53 @@ describe('OnuManagementService', () => {
       await expect(
         service.changeWifi('onu-1', { ssid: 'W', password: 'P' }),
       ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('toggleWifiRadio', () => {
+    it('apaga el radio WiFi de la ONU delegando a GenieAcsWifiService', async () => {
+      onuRepo.findOne.mockResolvedValue({
+        id: 'onu-uuid-1',
+        status: 'ACTIVE',
+        serialNumber: '485754437C8E7143',
+        genieacsDeviceId: '00259E-HG8546M-485754437C8E7143',
+        contract: { id: 'contract-1' },
+      });
+
+      const res = await service.toggleWifiRadio('onu-uuid-1', false, 'user-1');
+
+      expect(genieAcsWifiService.toggleWifiRadio).toHaveBeenCalledWith(
+        '00259E-HG8546M-485754437C8E7143',
+        false,
+        'STAFF',
+        'contract-1',
+      );
+      expect(res.success).toBe(true);
+      expect(res.wifiEnabled).toBe(false);
+    });
+
+    it('lanza BadRequestException si la ONU no está ACTIVE (bloqueada/suspendida) -- decisión de negocio', async () => {
+      onuRepo.findOne.mockResolvedValue({
+        id: 'onu-uuid-1',
+        status: 'BLOCKED',
+        genieacsDeviceId: '00259E-HG8546M-485754437C8E7143',
+      });
+
+      await expect(service.toggleWifiRadio('onu-uuid-1', true, 'user-1')).rejects.toThrow(BadRequestException);
+      expect(genieAcsWifiService.toggleWifiRadio).not.toHaveBeenCalled();
+    });
+
+    it('lanza NotFoundException si la ONU no existe', async () => {
+      onuRepo.findOne.mockResolvedValue(null);
+
+      await expect(service.toggleWifiRadio('onu-inexistente', true)).rejects.toThrow(NotFoundException);
+    });
+
+    it('lanza NotFoundException si la ONU no tiene deviceId y no resuelve por serial', async () => {
+      onuRepo.findOne.mockResolvedValue({ id: 'onu-1', status: 'ACTIVE', serialNumber: 'SN123' });
+      genieAcsDeviceResolver.resolveBySerialNumber.mockResolvedValue(null);
+
+      await expect(service.toggleWifiRadio('onu-1', true)).rejects.toThrow(NotFoundException);
     });
   });
 

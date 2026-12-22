@@ -326,6 +326,114 @@ describe('GenieAcsClient', () => {
 
       await expect(client.getDeviceStatus('id-inexistente')).rejects.toThrow(/no tiene ningún dispositivo/);
     });
+
+    it('expone wifiEnabled=true/false (TR-098) sin importar si el CPE lo reporta como boolean real o como string', async () => {
+      const docWithEnable = (enableValue: any) => ({
+        _id: '00259E-ONT-16',
+        _deviceId: {},
+        InternetGatewayDevice: { LANDevice: { '1': { WLANConfiguration: { '1': { Enable: { _value: enableValue } } } } } },
+      });
+
+      http.get.mockResolvedValue({ data: [docWithEnable(true)] });
+      expect((await client.getDeviceStatus('00259E-ONT-16')).wifiEnabled).toBe(true);
+
+      http.get.mockResolvedValue({ data: [docWithEnable(false)] });
+      expect((await client.getDeviceStatus('00259E-ONT-16')).wifiEnabled).toBe(false);
+
+      http.get.mockResolvedValue({ data: [docWithEnable('1')] });
+      expect((await client.getDeviceStatus('00259E-ONT-16')).wifiEnabled).toBe(true);
+
+      http.get.mockResolvedValue({ data: [docWithEnable('0')] });
+      expect((await client.getDeviceStatus('00259E-ONT-16')).wifiEnabled).toBe(false);
+    });
+
+    it('expone wifiEnabled (TR-181) desde Device.WiFi.SSID.1.Enable', async () => {
+      http.get.mockResolvedValue({
+        data: [
+          {
+            _id: 'ZTE-ONT-20',
+            _deviceId: {},
+            Device: { WiFi: { SSID: { '1': { SSID: { _value: 'X' }, Enable: { _value: true } } } } },
+          },
+        ],
+      });
+
+      expect((await client.getDeviceStatus('ZTE-ONT-20')).wifiEnabled).toBe(true);
+    });
+
+    it('wifiEnabled queda undefined si el CPE nunca reportó el parámetro', async () => {
+      http.get.mockResolvedValue({ data: [{ _id: '00259E-ONT-16', _deviceId: {}, InternetGatewayDevice: {} }] });
+
+      expect((await client.getDeviceStatus('00259E-ONT-16')).wifiEnabled).toBeUndefined();
+    });
+  });
+
+  describe('setWifiRadioEnabled', () => {
+    it('TR-098, apaga ambas bandas y reinicia el equipo', async () => {
+      http.post.mockResolvedValue({ data: {} });
+
+      await client.setWifiRadioEnabled('00259E-ONT-16', false, false, true);
+
+      expect(http.post).toHaveBeenCalledWith(
+        'https://acs.sumtech.local/api/v1/devices/00259E-ONT-16/tasks/?connection_request=true',
+        {
+          name: 'setParameterValues',
+          parameterValues: [
+            ['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable', 'false', 'xsd:boolean'],
+            ['InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.Enable', 'false', 'xsd:boolean'],
+          ],
+        },
+        expect.anything(),
+      );
+      expect(http.post).toHaveBeenCalledWith(
+        'https://acs.sumtech.local/api/v1/devices/00259E-ONT-16/tasks/?connection_request=true',
+        { name: 'reboot' },
+        expect.anything(),
+      );
+    });
+
+    it('TR-098, sin segunda banda, solo escribe .1.Enable', async () => {
+      http.post.mockResolvedValue({ data: {} });
+
+      await client.setWifiRadioEnabled('00259E-ONT-16', false, true, false);
+
+      expect(http.post).toHaveBeenCalledWith(
+        'https://acs.sumtech.local/api/v1/devices/00259E-ONT-16/tasks/?connection_request=true',
+        {
+          name: 'setParameterValues',
+          parameterValues: [['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable', 'true', 'xsd:boolean']],
+        },
+        expect.anything(),
+      );
+    });
+
+    it('TR-181, enciende ambas bandas y NO reinicia el equipo (solo TR-098 lo necesita hoy)', async () => {
+      http.post.mockResolvedValue({ data: {} });
+
+      await client.setWifiRadioEnabled('ZTE-ONT-20', true, true, true);
+
+      expect(http.post).toHaveBeenCalledWith(
+        'https://acs.sumtech.local/api/v1/devices/ZTE-ONT-20/tasks/?connection_request=true',
+        {
+          name: 'setParameterValues',
+          parameterValues: [
+            ['Device.WiFi.SSID.1.Enable', 'true', 'xsd:boolean'],
+            ['Device.WiFi.SSID.2.Enable', 'true', 'xsd:boolean'],
+          ],
+        },
+        expect.anything(),
+      );
+      expect(http.post).not.toHaveBeenCalledWith(expect.anything(), { name: 'reboot' }, expect.anything());
+    });
+
+    it('no revienta si el reinicio automático falla -- el cambio ya quedó guardado en el CPE', async () => {
+      http.post.mockImplementation((url: string, body: any) => {
+        if (body?.name === 'reboot') return Promise.reject({ response: { status: 500, data: {} } });
+        return Promise.resolve({ data: {} });
+      });
+
+      await expect(client.setWifiRadioEnabled('00259E-ONT-16', false, false, false)).resolves.toBeUndefined();
+    });
   });
 
   describe('setWifiCredentials', () => {

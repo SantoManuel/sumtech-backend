@@ -22,6 +22,8 @@ export interface GenieAcsDeviceStatus {
   serialNumber?: string;
   ssid?: string;
   ssid5g?: string;
+  /** Estado real del radio WiFi (2.4GHz) reportado por el CPE -- ver setWifiRadioEnabled(). `undefined` si el equipo nunca reportó este parámetro. */
+  wifiEnabled?: boolean;
   opticalRxPowerDbm?: number;
   /** Tags reales del dispositivo en GenieACS (ej. "tenant:sumtech", "olt:OLT_Tabara_Abajo") -- ver setDeviceTag/deleteDeviceTag. */
   tags: string[];
@@ -314,6 +316,10 @@ export class GenieAcsClient {
       ssid5g: isTR181
         ? getParamValue(doc, 'Device.WiFi.SSID.2.SSID')
         : getParamValue(doc, 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.SSID'),
+      wifiEnabled: getParamBooleanValue(
+        doc,
+        isTR181 ? 'Device.WiFi.SSID.1.Enable' : 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable',
+      ),
       opticalRxPowerDbm: parseOpticalRxPower(
         isTR181
           ? getParamValue(doc, 'Device.Optical.Interface.1.OpticalSignalLevel')
@@ -412,6 +418,47 @@ export class GenieAcsClient {
       }
     } catch (error) {
       throw new Error(this.describeError(error));
+    }
+  }
+
+  /**
+   * Enciende/apaga el radio WiFi (ambas bandas juntas, sin control
+   * independiente por banda -- ver decisión de alcance v1 del feature).
+   * Mismo hallazgo que `setWifiCredentialsVerified`: en el hardware Huawei
+   * real de esta flota (TR-098), un `Enable=false/true` por sí solo no
+   * recarga el radio -- hace falta reiniciar el equipo completo. Best-effort:
+   * si el reboot falla, el cambio ya quedó guardado en el CPE (se aplicará en
+   * el próximo reinicio manual).
+   *
+   * `hasSecondBand`: un `SetParameterValues` de TR-069 es atómico -- si el
+   * equipo no tiene segunda radio (5GHz), escribir su `Enable` igual hace
+   * fallar TODO el lote (incluida la banda 1, la que de verdad importa). El
+   * llamador lo resuelve con el mismo criterio que ya usa `getDeviceStatus()`
+   * para `ssid5g` (presente solo si el CPE reportó esa banda).
+   */
+  async setWifiRadioEnabled(deviceId: string, isTR181: boolean, enabled: boolean, hasSecondBand: boolean): Promise<void> {
+    const parameterValues: Array<[string, string, string]> = isTR181
+      ? [['Device.WiFi.SSID.1.Enable', String(enabled), 'xsd:boolean']]
+      : [['InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.Enable', String(enabled), 'xsd:boolean']];
+
+    if (hasSecondBand) {
+      parameterValues.push(
+        isTR181
+          ? ['Device.WiFi.SSID.2.Enable', String(enabled), 'xsd:boolean']
+          : ['InternetGatewayDevice.LANDevice.1.WLANConfiguration.2.Enable', String(enabled), 'xsd:boolean'],
+      );
+    }
+
+    await this.setParameterValues(deviceId, parameterValues);
+
+    if (!isTR181) {
+      try {
+        await this.rebootDevice(deviceId);
+      } catch (rebootError) {
+        this.logger.warn(
+          `El radio WiFi de ${deviceId} se ${enabled ? 'encendió' : 'apagó'} pero el reinicio automático falló: ${this.describeError(rebootError)}. El cambio seguirá sin aplicarse hasta reiniciar el equipo manualmente.`,
+        );
+      }
     }
   }
 
@@ -1164,6 +1211,27 @@ function getParamValue(doc: any, dotPath: string): string | undefined {
     node = node[segment];
   }
   return node && typeof node === 'object' ? node._value : undefined;
+}
+
+/**
+ * Igual que `getParamValue`, pero para un parámetro `xsd:boolean` (ej.
+ * `...Enable`) -- GenieACS lo reporta como boolean real en la mayoría de
+ * equipos, pero algunos firmwares lo devuelven como string ("true"/"1").
+ * `undefined` si el CPE nunca reportó este parámetro (ej. una sola radio WiFi).
+ */
+function getParamBooleanValue(doc: any, dotPath: string): boolean | undefined {
+  const segments = dotPath.split('.');
+  let node = doc;
+  for (const segment of segments) {
+    if (node === null || typeof node !== 'object') {
+      return undefined;
+    }
+    node = node[segment];
+  }
+  if (!node || typeof node !== 'object' || node._value === undefined || node._value === null) {
+    return undefined;
+  }
+  return node._value === true || node._value === 'true' || node._value === '1';
 }
 
 /**

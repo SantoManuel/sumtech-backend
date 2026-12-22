@@ -35,6 +35,7 @@ describe('GenieAcsWifiService', () => {
     client = {
       getDeviceStatus: jest.fn().mockResolvedValue({ isTR181: false }),
       setWifiCredentials: jest.fn().mockResolvedValue(undefined),
+      setWifiRadioEnabled: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -189,6 +190,82 @@ describe('GenieAcsWifiService', () => {
       await service.changeWifiCredentials('contract-1', credentials, 'STAFF');
 
       expect(auditRepo.save).toHaveBeenCalledWith(expect.objectContaining({ actor: 'STAFF' }));
+    });
+  });
+
+  describe('toggleWifiRadio', () => {
+    it('apaga el radio: resuelve isTR181/ssid5g en vivo, actualiza el cache y registra auditoría OK', async () => {
+      client.getDeviceStatus.mockResolvedValue({ isTR181: false, ssid5g: 'MiRed_5G' });
+      const device = makeDevice();
+
+      const result = await service.toggleWifiRadio('00259E-ONT-16', false, 'STAFF', 'contract-1', device);
+
+      expect(result).toEqual({ wifiEnabled: false });
+      expect(client.setWifiRadioEnabled).toHaveBeenCalledWith('00259E-ONT-16', false, false, true);
+      expect(deviceRepo.save).toHaveBeenCalledWith(expect.objectContaining({ wifiEnabled: false, lastSyncError: null }));
+      expect(auditRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contractId: 'contract-1',
+          action: 'WIFI_RADIO_TOGGLE',
+          result: 'OK',
+          newValue: 'false',
+        }),
+      );
+    });
+
+    it('enciende el radio: pasa hasSecondBand=false si el equipo no reportó ssid5g', async () => {
+      client.getDeviceStatus.mockResolvedValue({ isTR181: true, ssid5g: undefined });
+      const device = makeDevice();
+
+      await service.toggleWifiRadio('00259E-ONT-16', true, 'STAFF', 'contract-1', device);
+
+      expect(client.setWifiRadioEnabled).toHaveBeenCalledWith('00259E-ONT-16', true, true, false);
+    });
+
+    it('lanza ConflictException (rate limit) si el último cambio de WiFi fue hace menos de 1 minuto', async () => {
+      const device = makeDevice({ lastWifiChangeAt: new Date(Date.now() - 20 * 1000) });
+
+      await expect(service.toggleWifiRadio('00259E-ONT-16', false, 'STAFF', 'contract-1', device)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(client.setWifiRadioEnabled).not.toHaveBeenCalled();
+    });
+
+    it('no escribe si la verificación de identidad falla', async () => {
+      (service as any).identity = { verifyDeviceForWrite: jest.fn().mockRejectedValue(new ConflictException('Identity conflict')) };
+
+      await expect(service.toggleWifiRadio('00259E-ONT-16', false, 'STAFF', 'contract-1', makeDevice())).rejects.toThrow(
+        ConflictException,
+      );
+      expect(client.setWifiRadioEnabled).not.toHaveBeenCalled();
+    });
+
+    it('lanza ServiceUnavailableException si GenieACS no está configurado', async () => {
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          GenieAcsWifiService,
+          { provide: getRepositoryToken(GenieAcsDeviceEntity), useValue: deviceRepo },
+          { provide: getRepositoryToken(GenieAcsAuditLogEntity), useValue: auditRepo },
+          { provide: GenieAcsDeviceResolverService, useValue: resolver },
+          { provide: GENIEACS_CLIENT, useValue: null },
+        ],
+      }).compile();
+      const unconfiguredService = module.get<GenieAcsWifiService>(GenieAcsWifiService);
+
+      await expect(unconfiguredService.toggleWifiRadio('00259E-ONT-16', false)).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('si la NBI falla, registra auditoría ERROR y lanza BadGatewayException', async () => {
+      client.setWifiRadioEnabled.mockRejectedValue(new Error('GenieACS respondió con error 500'));
+      const device = makeDevice();
+
+      await expect(service.toggleWifiRadio('00259E-ONT-16', false, 'STAFF', 'contract-1', device)).rejects.toThrow(
+        BadGatewayException,
+      );
+      expect(auditRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'WIFI_RADIO_TOGGLE', result: 'ERROR', errorMessage: 'GenieACS respondió con error 500' }),
+      );
+      expect(deviceRepo.save).toHaveBeenCalledWith(expect.objectContaining({ lastSyncError: 'GenieACS respondió con error 500' }));
     });
   });
 });
