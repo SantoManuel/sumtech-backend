@@ -70,10 +70,10 @@ export class VpnTunnelsService {
       id: t.id, name: t.name, nodeId: t.nodeId, nodeName: node?.name, type: t.type,
       assignedIp: t.assignedIp, localIp: t.localIp, status: t.status, enabled: t.enabled,
       serverHost: t.serverHost, serverPort: t.serverPort, interfaceName: t.interfaceName,
-      protectedReason: t.protectedReason, lastError: t.lastError, lastSeenAt: t.lastSeenAt,
+      lastError: t.lastError, lastSeenAt: t.lastSeenAt,
       lastCheckedAt: t.lastCheckedAt, checks: t.checks, allowedPorts: t.allowedPorts,
       primary: Boolean(node && (node.connectionMethod === 'wireguard' ? node.wireguardIp : node.managementIp) === t.assignedIp),
-      canApplyToRouter: Boolean(node && !t.protectedReason && (node.connectionMethod === 'wireguard' ? node.wireguardIp : node.connectionMethod === 'ddns' ? node.ddnsHostname : node.managementIp) && (node.connectionMethod === 'wireguard' ? node.wireguardIp : node.managementIp) !== t.assignedIp),
+      canApplyToRouter: Boolean(node && (node.connectionMethod === 'wireguard' ? node.wireguardIp : node.connectionMethod === 'ddns' ? node.ddnsHostname : node.managementIp) && (node.connectionMethod === 'wireguard' ? node.wireguardIp : node.managementIp) !== t.assignedIp),
       createdAt: t.createdAt,
     };
   }
@@ -131,7 +131,7 @@ export class VpnTunnelsService {
         username: dto.type === 'SSTP' ? `st-${id}` : null,
         passwordEnc: dto.type === 'SSTP' ? encryptCredential(randomBytes(24).toString('hex')) : null,
         interfaceName: `${dto.type === 'SSTP' ? 'st' : 'wg'}-${id.slice(0, 8)}`, enabled: true,
-        status: 'PENDING', checks: {}, allowedPorts: [], protectedReason: null, lastError: null,
+        status: 'PENDING', checks: {}, allowedPorts: [], lastError: null,
       }));
     });
     if (!node) {
@@ -192,7 +192,6 @@ export class VpnTunnelsService {
   async script(id: string, actorId?: string) {
     const t = await this.owned(id, true);
     if (!t.enabled) throw new BadRequestException('El túnel está desactivado.');
-    if (t.protectedReason) throw new ConflictException('Este túnel importado conserva dependencias. No se regenera su configuración hasta auditar esas rutas.');
     if (!t.nodeId) throw new BadRequestException('Asocia un MikroTik primero.');
     const node = await this.node(t.nodeId);
     const caps = await this.agent.request('GET', '/vpn/capabilities');
@@ -235,7 +234,7 @@ export class VpnTunnelsService {
 
   async applyToRouter(id: string, actorId?: string) {
     const tunnel = await this.owned(id);
-    if (!tunnel.nodeId || !tunnel.enabled || tunnel.protectedReason) throw new ConflictException('No se puede aplicar automáticamente este túnel.');
+    if (!tunnel.nodeId || !tunnel.enabled) throw new ConflictException('No se puede aplicar automáticamente este túnel.');
     const node = await this.node(tunnel.nodeId);
     const endpoint = await this.resolver.resolveEndpoint(node);
     if (!endpoint.host || endpoint.host === tunnel.assignedIp) throw new ConflictException('Usa otro acceso de administración o copia el script en la consola para conservar una vía de recuperación.');
@@ -298,7 +297,6 @@ export class VpnTunnelsService {
       }
       if (!enabled) {
         const node = t.nodeId ? await this.node(t.nodeId) : null;
-        if (t.protectedReason) throw new ConflictException(t.protectedReason);
         if (node && this.view(t, node).primary) throw new ConflictException('Este túnel administra el MikroTik. Verifica y selecciona otro antes de desactivarlo.');
         await this.agent.request('DELETE', `/vpn/tunnels/${t.id}?tenantId=${t.tenantId}`);
       }
@@ -312,7 +310,7 @@ export class VpnTunnelsService {
   async rotate(id: string, actorId?: string) {
     await this.exclusive(id, async (t, repo) => {
       const node = t.nodeId ? await this.node(t.nodeId) : null;
-      if (!t.enabled || t.protectedReason || (node && this.view(t, node).primary)) throw new ConflictException('Selecciona otro túnel de administración y resuelve sus dependencias antes de rotar las credenciales.');
+      if (!t.enabled || (node && this.view(t, node).primary)) throw new ConflictException('Selecciona otro túnel de administración antes de rotar las credenciales.');
       if (t.status === 'PENDING' || t.status === 'ERROR') throw new ConflictException('Aplica primero la configuración pendiente.');
       if (t.type === 'SSTP') t.passwordEnc = encryptCredential(randomBytes(24).toString('hex'));
       else {
@@ -341,7 +339,7 @@ export class VpnTunnelsService {
         serverPort: item.serverPort, interfaceName: item.interfaceName, publicKey: item.publicKey || null,
         serverPublicKey: item.serverPublicKey || null, privateKeyEnc: item.type === 'WIREGUARD' ? node.wireguardPrivateKeyEnc || null : null,
         username: item.username || null, passwordEnc: secret?.password ? encryptCredential(secret.password) : null,
-        status: 'READY', enabled: item.enabled, protectedReason: item.protectedReason || null, checks: {}, allowedPorts: item.ports || [], lastError: null,
+        status: 'READY', enabled: item.enabled, checks: {}, allowedPorts: item.ports || [], lastError: null,
       }));
       imported++;
     }

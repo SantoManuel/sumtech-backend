@@ -7,7 +7,7 @@ describe('VPN lifecycle and tenant isolation', () => {
   let service: VpnTunnelsService, repo: any, nodeRepo: any, agent: any, row: VpnTunnelEntity, qb: any, node: any;
   beforeEach(() => {
     row = Object.assign(new VpnTunnelEntity(), { id, tenantId, nodeId: 'n1', name: 'Router', type: 'SSTP', assignedIp: '10.253.0.2', localIp: '10.253.0.1', enabled: true,
-      status: 'READY', checks: {}, allowedPorts: [], passwordEnc: null, protectedReason: null });
+      status: 'READY', checks: {}, allowedPorts: [], passwordEnc: null });
     node = { id: 'n1', name: 'Router', connectionMethod: 'api', managementIp: '192.0.2.1', apiPort: 8728, transportType: 'ROUTEROS_API', sshPort: 22 };
     qb = { addSelect: jest.fn().mockReturnThis(), where: jest.fn().mockReturnThis(), setLock: jest.fn().mockReturnThis(), getOne: jest.fn(async () => row) };
     repo = { createQueryBuilder: jest.fn(() => qb), save: jest.fn(async t => t), find: jest.fn(async () => [row]), update: jest.fn() };
@@ -45,11 +45,6 @@ describe('VPN lifecycle and tenant isolation', () => {
   it('blocks disabling a primary tunnel before contacting the agent', async () => {
     node.managementIp = row.assignedIp;
     await expect(service.setEnabled(id, false)).rejects.toThrow('administra');
-    expect(agent.request).not.toHaveBeenCalled();
-  });
-  it('preserves imported management dependencies even when the tunnel is not primary', async () => {
-    row.protectedReason = 'TR-069 utiliza WireGuard';
-    await expect(service.setEnabled(id, false)).rejects.toThrow('TR-069');
     expect(agent.request).not.toHaveBeenCalled();
   });
   it('requires a successful API check before switching the management address', async () => {

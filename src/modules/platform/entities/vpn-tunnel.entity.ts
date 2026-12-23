@@ -24,7 +24,6 @@ export class VpnTunnelEntity {
   @Column({ type: 'varchar', length: 80, nullable: true }) username: string | null;
   @Column({ name: 'password_enc', type: 'text', nullable: true, select: false }) passwordEnc: string | null;
   @Column({ name: 'interface_name', length: 30 }) interfaceName: string;
-  @Column({ name: 'protected_reason', type: 'text', nullable: true }) protectedReason: string | null;
   @Column({ name: 'last_error', type: 'text', nullable: true }) lastError: string | null;
   @Column({ name: 'last_seen_at', type: 'timestamptz', nullable: true }) lastSeenAt: Date | null;
   @Column({ name: 'last_checked_at', type: 'timestamptz', nullable: true }) lastCheckedAt: Date | null;
