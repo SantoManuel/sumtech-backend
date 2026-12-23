@@ -119,6 +119,7 @@ describe('OnuManagementService', () => {
 
     ifaceRepo = {
       findOneBy: jest.fn().mockResolvedValue({ id: 'iface-1', name: 'gpon-olt_1/1/1' }),
+      findOne: jest.fn().mockResolvedValue({ id: 'iface-1', name: 'gpon-olt_1/1/1', vlans: [] }),
       find: jest.fn().mockResolvedValue([]),
     };
 
@@ -3050,6 +3051,158 @@ describe('OnuManagementService', () => {
       expect(napPortRepo.save).not.toHaveBeenCalled();
       expect(deviceOperationLogger.logEvent).not.toHaveBeenCalled();
       expect(cpeConfiguratorService.configureCpe).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('moveOnu', () => {
+    const activeOnu: Partial<OnuEntity> = {
+      id: 'onu-uuid-1',
+      oltId: 'olt-uuid-1',
+      onuIndex: 'gpon-onu_1/1/1:2',
+      serialNumber: 'ZTEGC0123456',
+      vendor: 'ZTE',
+      status: 'ACTIVE',
+      olt: mockOlt as OltEntity,
+      ponInterface: { id: 'iface-1', name: 'gpon-olt_1/1/1' } as any,
+      onuType: { vendorTypeName: 'ZTE-F660' } as any,
+      serviceConfig: { serviceVlanId: 'vlan-uuid-1', serviceVlan: { vlanId: 200 } } as any,
+    };
+
+    const targetOlt: Partial<OltEntity> = {
+      id: 'olt-uuid-2',
+      name: 'OLT Sur ZTE C320',
+      vendor: 'ZTE',
+      model: 'ZTE-C320',
+      host: '10.0.0.20',
+      port: 23,
+    };
+
+    const targetIface = { id: 'iface-2', name: 'gpon-olt_2/1/1', vlans: [{ vlanId: 'vlan-uuid-1' }] };
+
+    it('rechaza mover una ONU en estado UNCONFIGURED', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu, status: 'UNCONFIGURED' });
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza si la OLT destino no existe', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(null);
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-inexistente', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rechaza si la interfaz PON destino no existe en esa OLT', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue(null);
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rechaza mover al mismo puerto de la misma OLT en la que ya está', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(mockOlt);
+      ifaceRepo.findOne.mockResolvedValue({ id: 'iface-1', name: 'gpon-olt_1/1/1', vlans: [] });
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-1', targetPonInterface: 'gpon-olt_1/1/1' }),
+      ).rejects.toThrow('ya está en ese puerto');
+    });
+
+    it('rechaza si la VLAN de servicio todavía no está etiquetada en el puerto destino', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue({ id: 'iface-2', name: 'gpon-olt_2/1/1', vlans: [] });
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow('todavía no está etiquetada');
+      expect(zteDriver.getUnconfiguredOnus).not.toHaveBeenCalled();
+    });
+
+    it('rechaza si el serial no aparece como sin configurar en el puerto destino (fibra no movida todavía)', async () => {
+      onuRepo.findOne.mockResolvedValue({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue(targetIface);
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([]);
+
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow('Confirma que la fibra ya está conectada físicamente ahí');
+      expect(zteDriver.authorizeOnu).not.toHaveBeenCalled();
+      expect(zteDriver.deleteOnu).not.toHaveBeenCalled();
+    });
+
+    it('mueve exitosamente: autoriza en destino, libera en origen y actualiza solo la ubicación física', async () => {
+      onuRepo.findOne
+        .mockResolvedValueOnce({ ...activeOnu }) // findById inicial
+        .mockResolvedValueOnce({ ...activeOnu, oltId: 'olt-uuid-2', ponInterfaceId: 'iface-2' }); // findById final
+
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue(targetIface);
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([
+        { ponInterface: 'gpon-olt_2/1/1', onuIndex: 'gpon-onu_2/1/1:5', serialNumber: 'ZTEGC0123456' },
+      ]);
+      zteDriver.authorizeOnu.mockResolvedValue({ ok: true });
+      zteDriver.deleteOnu.mockResolvedValue({ ok: true });
+
+      const result = await service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' });
+
+      expect(result.success).toBe(true);
+      expect(result.oltReleased).toBe(true);
+      expect(zteDriver.authorizeOnu).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ ponInterface: 'gpon-olt_2/1/1', onuId: 5, serialNumber: 'ZTEGC0123456' }),
+      );
+      expect(zteDriver.deleteOnu).toHaveBeenCalledWith(expect.anything(), 'gpon-olt_1/1/1', 2);
+      expect(onuRepo.update).toHaveBeenCalledWith('onu-uuid-1', expect.objectContaining({
+        oltId: 'olt-uuid-2',
+        ponInterfaceId: 'iface-2',
+        onuIndex: 'gpon-onu_2/1/1:5',
+        status: 'ACTIVE',
+      }));
+      expect(deviceOperationLogger.logEvent).toHaveBeenCalledWith(expect.objectContaining({
+        eventType: 'PROVISION',
+        status: 'SUCCESS',
+      }));
+    });
+
+    it('si falla la autorización en destino, no toca la OLT origen y el cliente sigue donde estaba', async () => {
+      onuRepo.findOne.mockResolvedValueOnce({ ...activeOnu });
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue(targetIface);
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([
+        { ponInterface: 'gpon-olt_2/1/1', onuIndex: 'gpon-onu_2/1/1:5', serialNumber: 'ZTEGC0123456' },
+      ]);
+      zteDriver.authorizeOnu.mockResolvedValue({ ok: false, error: 'rechazado por la OLT' });
+
+      await expect(
+        service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' }),
+      ).rejects.toThrow('rechazado por la OLT');
+      expect(zteDriver.deleteOnu).not.toHaveBeenCalled();
+      expect(onuRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('si falla liberar el puerto origen, igual reporta éxito (el cliente ya quedó funcionando en el destino) con advertencia', async () => {
+      onuRepo.findOne
+        .mockResolvedValueOnce({ ...activeOnu })
+        .mockResolvedValueOnce({ ...activeOnu, oltId: 'olt-uuid-2' });
+      oltRepo.findOneBy.mockResolvedValue(targetOlt);
+      ifaceRepo.findOne.mockResolvedValue(targetIface);
+      zteDriver.getUnconfiguredOnus.mockResolvedValue([
+        { ponInterface: 'gpon-olt_2/1/1', onuIndex: 'gpon-onu_2/1/1:5', serialNumber: 'ZTEGC0123456' },
+      ]);
+      zteDriver.authorizeOnu.mockResolvedValue({ ok: true });
+      zteDriver.deleteOnu.mockResolvedValue({ ok: false, error: 'tiempo de espera agotado' });
+
+      const result = await service.moveOnu('onu-uuid-1', { targetOltId: 'olt-uuid-2', targetPonInterface: 'gpon-olt_2/1/1' });
+
+      expect(result.success).toBe(true);
+      expect(result.oltReleased).toBe(false);
+      expect(result.oltWarning).toContain('tiempo de espera agotado');
+      expect(onuRepo.update).toHaveBeenCalledWith('onu-uuid-1', expect.objectContaining({ oltId: 'olt-uuid-2' }));
     });
   });
 

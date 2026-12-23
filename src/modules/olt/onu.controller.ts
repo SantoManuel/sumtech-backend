@@ -24,6 +24,7 @@ import { Tr069OperationDto } from './dto/tr069-operation.dto';
 import { OltPermissionGuard, RequireOltAction, OltIdFrom } from './guards/olt-permission.guard';
 import { ListUnconfiguredOnusDto, ListOnusDto } from './dto/list-onus.dto';
 import { MigrateOnuDto } from './dto/migrate-onu.dto';
+import { MoveOnuDto } from './dto/move-onu.dto';
 import { ConfigureOnuWanDto } from './dto/configure-onu-wan.dto';
 import { OnuOmciWanProfileDto } from './dto/onu-omci-wan-profile.dto';
 import { RetryOnuWanDto } from './dto/retry-onu-wan.dto';
@@ -537,5 +538,22 @@ export class OnuController {
     @Req() req: any,
   ) {
     return this.onuService.migrateOnu(id, dto, req.user?.id);
+  }
+
+  /**
+   * Reubicación física de una ONU ya autorizada hacia otro puerto PON --
+   * misma OLT o una distinta (Benchmark SmartOLT "Move ONU"). Distinto de
+   * "migrate": el serial nunca cambia, solo la ubicación física.
+   */
+  @Post(':id/move')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.TECNICO)
+  @RequireOltAction('CONFIGURE')
+  @OltIdFrom('ONU_ID_PARAM')
+  async moveOnu(
+    @Param('id') id: string,
+    @Body() dto: MoveOnuDto,
+    @Req() req: any,
+  ) {
+    return this.onuService.moveOnu(id, dto, req.user?.id);
   }
 }

@@ -18,6 +18,7 @@ import { VlanEntity } from '../entities/vlan.entity';
 import { Tr069NetworkEntity } from '../entities/tr069-network.entity';
 import { ListUnconfiguredOnusDto, ListOnusDto } from '../dto/list-onus.dto';
 import { MigrateOnuDto } from '../dto/migrate-onu.dto';
+import { MoveOnuDto } from '../dto/move-onu.dto';
 import { BatchTr069AcsDto } from '../dto/batch-tr069-acs.dto';
 import { NetworkAccessEntity } from '../../network/entities/network-access.entity';
 import { NapPortEntity } from '../../network/entities/nap-port.entity';
@@ -3121,6 +3122,190 @@ export class OnuManagementService {
       message: `ONU reemplazada exitosamente de ${oldSerial} a ${onu.serialNumber}.`,
       onu: updated,
       oltReauthorized,
+      oltWarning: oltWarning || undefined,
+      cpeConfigured,
+    };
+  }
+
+  /**
+   * Reubicación física de una ONU ya autorizada (Benchmark SmartOLT "Move
+   * ONU"): el equipo es el MISMO (mismo serial, mismo contrato/cliente) --
+   * solo cambia su puerto PON, en la misma OLT o en una distinta. A
+   * diferencia de migrateOnu() (reemplazo de hardware, nunca cambia de
+   * puerto), acá nunca se toca el serial ni el contrato.
+   *
+   * Nunca se sostienen dos conexiones a la vez a ninguna OLT: el GPON
+   * autodescubre la ONU sola en cuanto la fibra queda físicamente conectada
+   * al puerto destino (se asume que el técnico ya hizo ese cambio físico
+   * antes de ejecutar esto) -- por eso el paso 1 es solo una lectura
+   * ("¿aparece como sin configurar ahí?"), nunca un intento de "empujarla"
+   * desde el origen. Se autoriza primero en el destino y solo si eso tuvo
+   * éxito se libera el puerto en el origen, para que un fallo nunca deje al
+   * cliente sin servicio en ningún lado.
+   */
+  async moveOnu(id: string, dto: MoveOnuDto, actorUserId?: string) {
+    return this.wanProvisioning.withMutation(id, () => this.performMoveOnu(id, dto, actorUserId));
+  }
+
+  private async performMoveOnu(id: string, dto: MoveOnuDto, actorUserId?: string) {
+    const onu = await this.findById(id);
+    if (onu.status === 'UNCONFIGURED') {
+      throw new BadRequestException('Solo se pueden mover ONUs que ya estén registradas y autorizadas.');
+    }
+
+    const sourceOlt = onu.olt;
+    const { ponInterface: sourcePon, onuId: sourceOnuId } = this.resolveOnuLocation(onu);
+
+    const targetOlt = await this.oltRepository.findOneBy({ id: dto.targetOltId });
+    if (!targetOlt) throw new NotFoundException('OLT de destino no encontrada.');
+
+    const targetIface = await this.ifaceRepository.findOne({
+      where: { oltId: targetOlt.id, name: dto.targetPonInterface },
+      relations: ['vlans', 'vlans.vlan'],
+    });
+    if (!targetIface) throw new BadRequestException('Interfaz PON de destino no encontrada en la OLT seleccionada.');
+
+    if (targetOlt.id === sourceOlt.id && targetIface.name === sourcePon) {
+      throw new BadRequestException('Selecciona un puerto distinto al actual -- esta ONU ya está en ese puerto.');
+    }
+
+    const modelTypeName = onu.onuType?.vendorTypeName || onu.onuType?.model;
+    const serviceVlan = onu.serviceConfig?.serviceVlan?.vlanId;
+    if (!modelTypeName || !/^[\w.-]+$/.test(modelTypeName) || !Number.isInteger(serviceVlan) || serviceVlan! < 1 || serviceVlan! > 4094) {
+      throw new BadRequestException('La ONU debe tener un tipo y una VLAN de servicio válidos para mover.');
+    }
+    for (const value of [onu.contract?.client?.name, onu.serviceConfig?.speedProfile?.vendorTcontProfile, onu.serviceConfig?.tr069Network?.acsUrl]) {
+      if (value != null && (typeof value !== 'string' || /[\r\n\x00-\x1f\x7f]/.test(value))) {
+        throw new BadRequestException('Parámetro CLI inválido.');
+      }
+    }
+
+    // La VLAN de servicio del contrato debe ya estar etiquetada en el puerto
+    // destino -- un puerto PON lleva varias VLANs a la vez (trunk), así que
+    // a diferencia de SmartOLT no hay un único "VLAN por defecto" que
+    // adoptar automáticamente: si la VLAN no está ahí, hay que agregarla
+    // primero desde la ficha de la OLT, no adivinarla acá.
+    if (onu.serviceConfig?.serviceVlanId && !(targetIface.vlans || []).some((v) => v.vlanId === onu.serviceConfig!.serviceVlanId)) {
+      throw new BadRequestException(
+        `La VLAN de servicio de esta ONU (VLAN ${serviceVlan}) todavía no está etiquetada en el puerto destino "${targetIface.name}". Agrégala ahí antes de mover la ONU.`,
+      );
+    }
+
+    const targetDriver = this.resolveDriver(targetOlt);
+    const targetConnParams = await this.connectionResolver.resolve(targetOlt);
+
+    // 1. Confirmar que el serial realmente aparece como SIN CONFIGURAR en la
+    // OLT destino -- nunca se "empuja" la ONU por software: el GPON la
+    // autodescubre sola cuando la fibra ya está físicamente conectada ahí.
+    const discovered = await withOltTelnetLock(targetOlt.id, () =>
+      this.callDriver(() => targetDriver.getUnconfiguredOnus(targetConnParams, targetIface.name)),
+    );
+    const found = discovered.find((item) => item.serialNumber.toUpperCase() === onu.serialNumber.toUpperCase());
+    if (!found) {
+      throw new BadRequestException(
+        `No se encontró el serial ${onu.serialNumber} como "sin configurar" en el puerto "${targetIface.name}" de "${targetOlt.name}". Confirma que la fibra ya está conectada físicamente ahí.`,
+      );
+    }
+    if (found.ponInterface !== targetIface.name) {
+      throw new BadRequestException(`El serial ${onu.serialNumber} se encontró en un puerto distinto al seleccionado ("${found.ponInterface}"); verifica el puerto correcto.`);
+    }
+    const { onuId: targetOnuId } = this.resolveOnuLocation({ ...onu, ponInterface: { name: targetIface.name }, onuIndex: found.onuIndex } as OnuEntity);
+
+    // 2. Autorizar en el destino con los MISMOS datos de red/cliente que ya
+    // tenía -- nada se vuelve a preguntar. Si esto falla, el cliente se
+    // queda funcionando donde ya estaba (nunca se toca la OLT origen).
+    let oltWarning = '';
+    const authParams: AuthorizeOnuParams = {
+      ponInterface: targetIface.name,
+      onuId: targetOnuId,
+      modelTypeName,
+      ethPorts: onu.onuType?.ethPorts,
+      potsPorts: onu.onuType?.potsPorts,
+      ethuniDhcpDelegationSupported: onu.onuType?.supportsEthuniDhcpDelegation,
+      securityMgmtSupported: onu.onuType?.supportsSecurityMgmt,
+      serialNumber: onu.serialNumber,
+      clientName: onu.contract?.client?.name || undefined,
+      serviceVlan: serviceVlan!,
+      tcontProfile: onu.serviceConfig?.speedProfile?.vendorTcontProfile || undefined,
+      downKbps: onu.serviceConfig?.speedProfile?.downKbps,
+      upKbps: onu.serviceConfig?.speedProfile?.upKbps,
+      managementMethod: onu.serviceConfig?.managementMethod || 'TR069',
+      operationMode: onu.serviceConfig?.operationMode || 'ROUTER',
+      tr069Url: onu.serviceConfig?.tr069Network?.acsUrl,
+      tr069Vlan: onu.serviceConfig?.tr069Vlan?.vlanId,
+    };
+    const authResult = await withOltTelnetLock(targetOlt.id, () => this.callDriver(() => targetDriver.authorizeOnu(targetConnParams, authParams)));
+    if (!authResult.ok) {
+      throw new BadRequestException(`No se pudo autorizar la ONU en la OLT destino: ${authResult.error}`);
+    }
+    if (authResult.warning) oltWarning = authResult.warning;
+
+    // 3. Solo si el paso anterior tuvo éxito, liberar el puerto en la OLT
+    // origen -- si esto falla, se avisa pero no se revierte nada: el
+    // cliente ya quedó funcionando en el nuevo puerto.
+    let oltReleased = false;
+    try {
+      const sourceDriver = this.resolveDriver(sourceOlt);
+      const sourceConnParams = await this.connectionResolver.resolve(sourceOlt);
+      const deleteResult = await withOltTelnetLock(sourceOlt.id, () =>
+        this.callDriver(() => sourceDriver.deleteOnu(sourceConnParams, sourcePon, sourceOnuId)),
+      );
+      oltReleased = deleteResult.ok;
+      if (!deleteResult.ok) {
+        oltWarning = [oltWarning, `No se pudo liberar el puerto anterior en "${sourceOlt.name}": ${deleteResult.error}`].filter(Boolean).join(' | ');
+      }
+    } catch (err: any) {
+      oltWarning = [oltWarning, `No se pudo comunicar con la OLT origen "${sourceOlt.name}" para liberar el puerto anterior: ${err.message}`].filter(Boolean).join(' | ');
+    }
+
+    // 4. Actualizar SOLO la ubicación física del registro -- contrato,
+    // cliente, historial y plan se quedan intactos.
+    await this.onuRepository.update(onu.id, {
+      oltId: targetOlt.id,
+      ponInterfaceId: targetIface.id,
+      onuIndex: targetIface.name.startsWith('gpon-olt_')
+        ? `${targetIface.name.replace(/^gpon-olt_/, 'gpon-onu_')}:${targetOnuId}`
+        : `${targetIface.name}:${targetOnuId}`,
+      status: 'ACTIVE',
+    });
+
+    await this.wanProvisioning.invalidateReplacement(onu.id);
+    let cpeConfigured = false;
+    if (onu.serviceConfig?.tr069Network && onu.serviceConfig.wanProvisioningMethod !== 'OMCI') {
+      const result = await this.pushCpeConfiguration(onu, onu.serviceConfig, targetOlt, {}, {
+        warningPrefix: 'La ONU se movió, pero todavía no confirmó su WAN mediante GenieACS',
+        failureLogMessagePrefix: 'Configuración WAN tras mover la ONU',
+        operation: 'moveOnu.configureWan', actorUserId,
+      });
+      cpeConfigured = result.cpeConfigured === true;
+    }
+
+    await this.deviceOperationLogger.logEvent({
+      nodeId: targetOlt.viaNodeId || targetOlt.id,
+      eventType: 'PROVISION',
+      status: 'SUCCESS',
+      message: `[${targetOlt.vendor}] ONU ${onu.serialNumber} movida de "${sourceOlt.name}" (${sourcePon}:${sourceOnuId}) a "${targetOlt.name}" (${targetIface.name}:${targetOnuId}).` +
+        (oltReleased ? '' : ' El puerto anterior NO se pudo liberar -- requiere limpieza manual.'),
+      actorUserId,
+      rawDetails: {
+        onuId: onu.id,
+        sourceOltId: sourceOlt.id,
+        targetOltId: targetOlt.id,
+        sourcePon,
+        sourceOnuId,
+        targetPon: targetIface.name,
+        targetOnuId,
+        oltReleased,
+        cpeConfigured,
+      },
+    });
+
+    const updated = await this.findById(onu.id);
+    return {
+      success: true,
+      message: `ONU movida exitosamente a "${targetOlt.name}" (${targetIface.name}).`,
+      onu: updated,
+      oltReleased,
       oltWarning: oltWarning || undefined,
       cpeConfigured,
     };
