@@ -10,6 +10,7 @@ import { AddressEntity } from '../entities/address.entity';
 import { ContractEntity } from '../entities/contract.entity';
 import { PlanEntity } from '../../plans/entities/plan.entity';
 import { SectorEntity } from '../../geography/entities/sector.entity';
+import { MunicipalityEntity } from '../../geography/entities/municipality.entity';
 import { InvoiceEntity } from '../../invoicing/entities/invoice.entity';
 import { UserEntity } from '../../users/entities/user.entity';
 import { RoleEntity } from '../../users/entities/role.entity';
@@ -114,6 +115,7 @@ describe('ClientsImportProcessor', () => {
   let contractRepo: ReturnType<typeof makeInMemoryRepo>;
   let planRepo: ReturnType<typeof makeInMemoryRepo>;
   let sectorRepo: ReturnType<typeof makeInMemoryRepo>;
+  let municipalityRepo: ReturnType<typeof makeInMemoryRepo>;
   let invoiceRepo: ReturnType<typeof makeInMemoryRepo>;
   let userRepo: ReturnType<typeof makeInMemoryRepo>;
   let roleRepo: ReturnType<typeof makeInMemoryRepo>;
@@ -159,6 +161,8 @@ describe('ClientsImportProcessor', () => {
     planRepo = makeInMemoryRepo('plan');
     sectorRepo = makeInMemoryRepo('sector');
     sectorRepo.rows.push({ id: 'sector-1', name: 'Las Yayas', municipalityId: 'muni-1', municipality: { id: 'muni-1', provinceId: 'prov-1' } } as any);
+    municipalityRepo = makeInMemoryRepo('municipality');
+    municipalityRepo.rows.push({ id: 'muni-1', name: 'Azua', provinceId: 'prov-1' } as any);
     invoiceRepo = makeInMemoryRepo('invoice');
     userRepo = makeInMemoryRepo('user');
     roleRepo = makeInMemoryRepo('role');
@@ -202,6 +206,7 @@ describe('ClientsImportProcessor', () => {
         { provide: getRepositoryToken(ContractEntity), useValue: contractRepo },
         { provide: getRepositoryToken(PlanEntity), useValue: planRepo },
         { provide: getRepositoryToken(SectorEntity), useValue: sectorRepo },
+        { provide: getRepositoryToken(MunicipalityEntity), useValue: municipalityRepo },
         { provide: getRepositoryToken(InvoiceEntity), useValue: invoiceRepo },
         { provide: getRepositoryToken(UserEntity), useValue: userRepo },
         { provide: getRepositoryToken(RoleEntity), useValue: roleRepo },
@@ -305,6 +310,21 @@ describe('ClientsImportProcessor', () => {
     const createdSectors = sectorRepo.rows.filter((s: any) => s.name === 'Ensanche Ozama');
     expect(createdSectors).toHaveLength(1);
     expect(addressRepo.rows.every((a: any) => a.sectorId === createdSectors[0].id)).toBe(true);
+  });
+
+  it('mapeo "solo municipio" (sin Barrio en el archivo): la dirección queda con municipalityId/provinceId pero sin sectorId, nunca inventa un sector', async () => {
+    municipalityRepo.rows.push({ id: 'muni-tabara', name: 'Tábara Arriba', provinceId: 'prov-azua' } as any);
+    batch.locationMapping = {
+      '||TABARA ARRIBA': { municipalityId: 'muni-tabara' },
+    };
+
+    const content = `${LEGACY_HEADER}\n${csvRow({ barrio: '', ciudad: 'Tabara Arriba' })}`;
+    await processor.process(makeJob(content));
+
+    expect(addressRepo.rows).toHaveLength(1);
+    expect(addressRepo.rows[0]).toMatchObject({ municipalityId: 'muni-tabara', provinceId: 'prov-azua' });
+    expect(addressRepo.rows[0].sectorId).toBeUndefined();
+    expect(sectorRepo.rows.some((s: any) => s.name === 'Tabara Arriba' || s.name === 'Tábara Arriba')).toBe(false); // no se creó ningún sector inventado
   });
 
   it('reutiliza el mismo Plan para 2 filas con el mismo "Plan Internet" (no crea 2 planes iguales)', async () => {

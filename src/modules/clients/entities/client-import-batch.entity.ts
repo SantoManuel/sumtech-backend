@@ -6,6 +6,16 @@ export type ClientImportFormat = 'csv' | 'excel';
 
 export interface LocationMappingTarget {
   sectorId?: string;
+  /**
+   * Solo-municipio, sin sector — únicamente lo produce la auto-resolución
+   * (nunca se ofrece como opción manual en el wizard): cuando el archivo
+   * trae Ciudad/Municipio pero no Barrio/Localidad, y la Ciudad no apuntaba
+   * directo a un Sector ya existente, no hay un nombre de barrio real del
+   * que partir — se resuelve con el municipio/provincia conocidos y el
+   * sector queda sin asignar, en vez de inventar un nombre o bloquear la
+   * fila. Ver ClientsImportService.autoResolveLocations().
+   */
+  municipalityId?: string;
   createNew?: { name: string; municipalityId: string };
 }
 

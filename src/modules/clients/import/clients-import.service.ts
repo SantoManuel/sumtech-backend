@@ -372,14 +372,25 @@ export class ClientsImportService {
    * admin:
    * - Ciudad/Municipio se compara (sin tildes/mayúsculas) contra
    *   MunicipalityEntity.name. Si hay exactamente un match, se usa esa
-   *   provincia/municipio (nunca se inventa una provincia: el archivo legado
-   *   no trae esa columna, así que un municipio sin match ambiguo o
-   *   inexistente queda para resolución manual — más seguro que adivinar).
-   * - Barrio/Localidad se compara contra SectorEntity.name dentro de ese
-   *   municipio. Si existe, se reutiliza; si no, se marca createNew (el
-   *   sector se crea recién al confirmar — ver ClientsImportProcessor -
-   *   resolveSector()), así una importación cancelada no deja sectores
-   *   huérfanos en el catálogo.
+   *   provincia/municipio (nunca se inventa una provincia).
+   * - Si la Ciudad NO calza contra ningún Municipio, puede ser en realidad
+   *   el nombre de un Sector ya existente (ej. el export legado trae "Los
+   *   Toros" en la columna Ciudad/Municipio, pero "Los Toros" ya está
+   *   registrado como Sector dentro del municipio "Tábara Arriba" — un caso
+   *   real encontrado en la importación de Los Toros). Si hay exactamente
+   *   un Sector con ese nombre, se usa su municipio.
+   * - Si falta la Ciudad pero hay Barrio, se intenta el mismo proceso usando
+   *   el texto del Barrio como candidato (cubre filas como "TABARA ARRIBA ·
+   *   (sin ciudad)").
+   * - Barrio/Localidad se compara contra SectorEntity.name dentro del
+   *   municipio ya resuelto. Si existe, se reutiliza; si no, se marca
+   *   createNew (el sector se crea recién al confirmar — ver
+   *   ClientsImportProcessor.resolveSector()).
+   * - Si no hay Barrio (y la Ciudad no apuntaba directo a un Sector), se
+   *   resuelve solo con el municipio/provincia conocidos y sin sector —
+   *   nunca se inventa un nombre de barrio que el archivo no trajo.
+   * Si después de todo esto no hay ningún municipio candidato, la ubicación
+   * queda para resolución manual — más seguro que adivinar.
    */
   private async autoResolveLocations(rows: LegacyClientRow[]): Promise<Map<string, AutoResolvedLocation>> {
     const distinctByKey = new Map<string, { barrio: string; ciudadMunicipio: string }>();
@@ -404,29 +415,73 @@ export class ClientsImportService {
       municipalitiesByName.set(key, bucket);
     }
 
+    // Índice de Sectores por nombre normalizado, cargado una sola vez y solo
+    // si hace falta (la mayoría de las Ciudades sí calzan contra un
+    // Municipio directo, así que no vale la pena cargar todo el catálogo de
+    // Sectores del país por adelantado).
+    let sectorsByNormalizedName: Map<string, SectorEntity[]> | null = null;
+    const loadSectorFallbackIndex = async (): Promise<Map<string, SectorEntity[]>> => {
+      if (sectorsByNormalizedName) return sectorsByNormalizedName;
+      const sectors = await this.sectorRepository.find({
+        where: { isActive: true },
+        relations: ['municipality', 'municipality.province'],
+      });
+      const index = new Map<string, SectorEntity[]>();
+      for (const sector of sectors) {
+        const key = normalizeGeoName(sector.name);
+        const bucket = index.get(key) || [];
+        bucket.push(sector);
+        index.set(key, bucket);
+      }
+      sectorsByNormalizedName = index;
+      return index;
+    };
+
     const sectorsByMunicipality = new Map<string, SectorEntity[]>();
 
     for (const [key, { barrio, ciudadMunicipio }] of distinctByKey) {
-      if (!barrio || !ciudadMunicipio) continue;
+      const ciudadCandidate = ciudadMunicipio || barrio;
+      if (!ciudadCandidate) continue;
 
-      const municipality = this.findMunicipalityMatch(ciudadMunicipio, municipalitiesByName, municipalities);
+      let municipality = this.findMunicipalityMatch(ciudadCandidate, municipalitiesByName, municipalities);
+      let directSectorMatch: SectorEntity | null = null;
+
+      if (!municipality) {
+        const sectorIndex = await loadSectorFallbackIndex();
+        const sectorMatches = sectorIndex.get(normalizeGeoName(ciudadCandidate)) || [];
+        if (sectorMatches.length === 1) {
+          directSectorMatch = sectorMatches[0];
+          municipality = directSectorMatch.municipality;
+        }
+      }
+
       if (!municipality) continue;
 
-      let sectors = sectorsByMunicipality.get(municipality.id);
-      if (!sectors) {
-        sectors = await this.sectorRepository.find({ where: { municipalityId: municipality.id, isActive: true } });
-        sectorsByMunicipality.set(municipality.id, sectors);
-      }
-      const normalizedBarrio = normalizeGeoName(barrio);
-      const existingSector = sectors.find((s) => normalizeGeoName(s.name) === normalizedBarrio);
+      if (barrio) {
+        let sectors = sectorsByMunicipality.get(municipality.id);
+        if (!sectors) {
+          sectors = await this.sectorRepository.find({ where: { municipalityId: municipality.id, isActive: true } });
+          sectorsByMunicipality.set(municipality.id, sectors);
+        }
+        const normalizedBarrio = normalizeGeoName(barrio);
+        const existingSector = sectors.find((s) => normalizeGeoName(s.name) === normalizedBarrio);
 
-      result.set(key, {
-        target: existingSector ? { sectorId: existingSector.id } : { createNew: { name: barrio, municipalityId: municipality.id } },
-        provinceName: municipality.province?.name || '',
-        municipalityName: municipality.name,
-        sectorName: existingSector ? existingSector.name : barrio,
-        sectorIsNew: !existingSector,
-      });
+        result.set(key, {
+          target: existingSector ? { sectorId: existingSector.id } : { createNew: { name: barrio, municipalityId: municipality.id } },
+          provinceName: municipality.province?.name || '',
+          municipalityName: municipality.name,
+          sectorName: existingSector ? existingSector.name : barrio,
+          sectorIsNew: !existingSector,
+        });
+      } else {
+        result.set(key, {
+          target: directSectorMatch ? { sectorId: directSectorMatch.id } : { municipalityId: municipality.id },
+          provinceName: municipality.province?.name || '',
+          municipalityName: municipality.name,
+          sectorName: directSectorMatch ? directSectorMatch.name : '(sin sector)',
+          sectorIsNew: false,
+        });
+      }
     }
 
     return result;

@@ -12,6 +12,7 @@ import { AddressEntity } from '../entities/address.entity';
 import { ContractEntity } from '../entities/contract.entity';
 import { PlanEntity } from '../../plans/entities/plan.entity';
 import { SectorEntity } from '../../geography/entities/sector.entity';
+import { MunicipalityEntity } from '../../geography/entities/municipality.entity';
 import { InvoiceEntity } from '../../invoicing/entities/invoice.entity';
 import { OPEN_INVOICE_STATUSES } from '../../invoicing/invoice-status.util';
 import { UserEntity } from '../../users/entities/user.entity';
@@ -67,6 +68,19 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 type RowOutcome = 'created' | 'updated';
 
 /**
+ * Resultado de resolveSector(): ya no es siempre un SectorEntity concreto —
+ * cuando el archivo no traía Barrio/Localidad y la Ciudad no apuntaba
+ * directo a un Sector existente, se resuelve solo con el municipio/
+ * provincia conocidos (sectorId queda sin definir, nunca se inventa un
+ * nombre de barrio). Ver ClientsImportService.autoResolveLocations().
+ */
+interface ResolvedAddressLocation {
+  sectorId?: string;
+  municipalityId: string;
+  provinceId?: string;
+}
+
+/**
  * Worker de BullMQ (concurrency 1: procesa un batch a la vez, secuencial por
  * lotes de CHUNK_SIZE filas — evita saturar Postgres con 20,000+ inserts
  * simultáneos). Una fila que falla se registra en client_import_row_errors y
@@ -97,6 +111,8 @@ export class ClientsImportProcessor extends WorkerHost {
     private readonly planRepository: Repository<PlanEntity>,
     @InjectRepository(SectorEntity)
     private readonly sectorRepository: Repository<SectorEntity>,
+    @InjectRepository(MunicipalityEntity)
+    private readonly municipalityRepository: Repository<MunicipalityEntity>,
     @InjectRepository(InvoiceEntity)
     private readonly invoiceRepository: Repository<InvoiceEntity>,
     @InjectRepository(UserEntity)
@@ -158,7 +174,7 @@ export class ClientsImportProcessor extends WorkerHost {
       // texto legado no trae velocidad explícita (ej. "PYME Basico 2800.00").
       const existingPlans = await this.planRepository.find({ where: { isActive: true } });
       const planCache = new Map<string, PlanEntity>();
-      const sectorCache = new Map<string, SectorEntity>();
+      const sectorCache = new Map<string, ResolvedAddressLocation>();
       const nodeCache = new Map<string, NetworkNodeEntity>();
       const credentialsCollected: ImportedClientCredentials[] = [];
 
@@ -241,7 +257,7 @@ export class ClientsImportProcessor extends WorkerHost {
     clientsByNormalizedDoc: Map<string, ClientEntity>,
     existingPlans: PlanEntity[],
     planCache: Map<string, PlanEntity>,
-    sectorCache: Map<string, SectorEntity>,
+    sectorCache: Map<string, ResolvedAddressLocation>,
     nodeCache: Map<string, NetworkNodeEntity>,
     credentialsCollected: ImportedClientCredentials[],
   ): Promise<RowOutcome> {
@@ -252,7 +268,7 @@ export class ClientsImportProcessor extends WorkerHost {
     const { docType } = inferDocType(row.docNumber);
 
     const locationKey = buildLocationKey(row.barrio, row.ciudadMunicipio);
-    const sector = locationKey === '||' ? undefined : await this.resolveSector(locationKey, batch.locationMapping, sectorCache);
+    const resolvedLocation = locationKey === '||' ? undefined : await this.resolveSector(locationKey, batch.locationMapping, sectorCache);
 
     let client = clientsByNormalizedDoc.get(normalizedDoc);
     const isNew = !client;
@@ -298,10 +314,10 @@ export class ClientsImportProcessor extends WorkerHost {
     address.sector = row.barrio.trim() || address.sector;
     address.municipality = row.ciudadMunicipio.trim() || address.municipality;
     address.city = address.municipality;
-    if (sector) {
-      address.sectorId = sector.id;
-      address.municipalityId = sector.municipalityId;
-      address.provinceId = sector.municipality?.provinceId;
+    if (resolvedLocation) {
+      address.sectorId = resolvedLocation.sectorId;
+      address.municipalityId = resolvedLocation.municipalityId;
+      address.provinceId = resolvedLocation.provinceId;
     }
     const gps = parseGpsCoordinates(row.coordenadas);
     if (gps) {
@@ -441,11 +457,19 @@ export class ClientsImportProcessor extends WorkerHost {
     return createdNewUser ? { username: digitalUsername, password: initialPlainPassword } : null;
   }
 
+  /**
+   * Resuelve la ubicación de una fila contra el mapeo ya confirmado. Puede
+   * devolver un sector concreto, o solo el municipio/provincia cuando el
+   * archivo no traía Barrio/Localidad y la Ciudad no apuntaba directo a un
+   * Sector existente (ver LocationMappingTarget.municipalityId y
+   * ClientsImportService.autoResolveLocations()) — nunca se inventa un
+   * nombre de barrio que el archivo no trajo.
+   */
   private async resolveSector(
     locationKey: string,
     locationMapping: Record<string, LocationMappingTarget>,
-    sectorCache: Map<string, SectorEntity>,
-  ): Promise<SectorEntity> {
+    sectorCache: Map<string, ResolvedAddressLocation>,
+  ): Promise<ResolvedAddressLocation> {
     const cached = sectorCache.get(locationKey);
     if (cached) return cached;
 
@@ -454,16 +478,17 @@ export class ClientsImportProcessor extends WorkerHost {
       throw new Error(`Ubicación "${locationKey}" no tiene mapeo resuelto.`);
     }
 
-    let sector: SectorEntity | null;
+    let resolved: ResolvedAddressLocation;
     if (target.sectorId) {
-      sector = await this.sectorRepository.findOne({ where: { id: target.sectorId }, relations: ['municipality'] });
+      const sector = await this.sectorRepository.findOne({ where: { id: target.sectorId }, relations: ['municipality'] });
       if (!sector) throw new Error(`Sector mapeado ${target.sectorId} ya no existe.`);
+      resolved = { sectorId: sector.id, municipalityId: sector.municipalityId, provinceId: sector.municipality?.provinceId };
     } else if (target.createNew) {
       const existing = await this.sectorRepository.findOne({
         where: { name: target.createNew.name, municipalityId: target.createNew.municipalityId },
         relations: ['municipality'],
       });
-      sector =
+      const sector =
         existing ||
         (await this.sectorRepository.save(
           this.sectorRepository.create({
@@ -472,16 +497,18 @@ export class ClientsImportProcessor extends WorkerHost {
             isActive: true,
           }),
         ));
-      if (!sector.municipality) {
-        sector = await this.sectorRepository.findOne({ where: { id: sector.id }, relations: ['municipality'] });
-      }
+      const municipality = sector.municipality || (await this.municipalityRepository.findOneBy({ id: sector.municipalityId }));
+      resolved = { sectorId: sector.id, municipalityId: sector.municipalityId, provinceId: municipality?.provinceId };
+    } else if (target.municipalityId) {
+      const municipality = await this.municipalityRepository.findOneBy({ id: target.municipalityId });
+      if (!municipality) throw new Error(`Municipio mapeado ${target.municipalityId} ya no existe.`);
+      resolved = { municipalityId: municipality.id, provinceId: municipality.provinceId };
     } else {
       throw new Error(`Mapeo inválido para "${locationKey}".`);
     }
 
-    if (!sector) throw new Error(`No se pudo resolver el sector para "${locationKey}".`);
-    sectorCache.set(locationKey, sector);
-    return sector;
+    sectorCache.set(locationKey, resolved);
+    return resolved;
   }
 
   /**

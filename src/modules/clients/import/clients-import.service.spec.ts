@@ -273,6 +273,65 @@ describe('ClientsImportService', () => {
       const batch = await batchRepo.findOneBy({ id: result.batchId });
       expect(batch.status).toBe('ANALYZED');
     });
+
+    it('la Ciudad no calza contra ningún Municipio pero sí contra un Sector ya existente -> infiere el municipio real (caso real "Los Toros" bajo "Tábara Arriba")', async () => {
+      municipalityRepo.find.mockResolvedValue([{ id: 'muni-tabara', name: 'Tábara Arriba', province: { name: 'Azua' } }]);
+      sectorRepo.find.mockResolvedValue([
+        {
+          id: 'sector-los-toros',
+          name: 'Los Toros',
+          municipalityId: 'muni-tabara',
+          municipality: { id: 'muni-tabara', name: 'Tábara Arriba', provinceId: 'prov-azua' },
+        },
+      ]);
+
+      const content = `${LEGACY_HEADER}\n${csvRow({ barrio: 'Sajanoa', ciudad: 'LOS TOROS' })}`;
+      const result = await service.analyze(makeFile(content), 'user-1');
+
+      expect(result.distinctLocations[0]).toMatchObject({
+        resolved: true,
+        autoMatch: { municipalityName: 'Tábara Arriba', sectorName: 'Sajanoa', sectorIsNew: true },
+      });
+      const batch = await batchRepo.findOneBy({ id: result.batchId });
+      expect(batch.locationMapping['SAJANOA||LOS TOROS']).toEqual({ createNew: { name: 'Sajanoa', municipalityId: 'muni-tabara' } });
+    });
+
+    it('sin Barrio pero con Ciudad que sí es un Municipio real -> resuelve solo el municipio, sin inventar un sector', async () => {
+      municipalityRepo.find.mockResolvedValue([{ id: 'muni-tabara', name: 'Tábara Arriba', province: { name: 'Azua' } }]);
+      sectorRepo.find.mockResolvedValue([]);
+
+      const content = `${LEGACY_HEADER}\n${csvRow({ barrio: '', ciudad: 'Tabara Arriba' })}`;
+      const result = await service.analyze(makeFile(content), 'user-1');
+
+      expect(result.distinctLocations[0]).toMatchObject({
+        resolved: true,
+        autoMatch: { municipalityName: 'Tábara Arriba', sectorName: '(sin sector)', sectorIsNew: false },
+      });
+      const batch = await batchRepo.findOneBy({ id: result.batchId });
+      expect(batch.locationMapping['||TABARA ARRIBA']).toEqual({ municipalityId: 'muni-tabara' });
+    });
+
+    it('sin Ciudad pero con Barrio que sí es un Municipio real -> usa el Barrio como candidato de Ciudad', async () => {
+      municipalityRepo.find.mockResolvedValue([{ id: 'muni-tabara', name: 'Tábara Arriba', province: { name: 'Azua' } }]);
+      sectorRepo.find.mockResolvedValue([]);
+
+      const content = `${LEGACY_HEADER}\n${csvRow({ barrio: 'Tabara Arriba', ciudad: '' })}`;
+      const result = await service.analyze(makeFile(content), 'user-1');
+
+      expect(result.distinctLocations[0].resolved).toBe(true);
+      const batch = await batchRepo.findOneBy({ id: result.batchId });
+      expect(batch.locationMapping['TABARA ARRIBA||']).toEqual({ createNew: { name: 'Tabara Arriba', municipalityId: 'muni-tabara' } });
+    });
+
+    it('la Ciudad no calza ni contra Municipio ni contra Sector -> queda sin resolver (nunca se inventa, ej. "Sajanoa" ausente del catálogo)', async () => {
+      municipalityRepo.find.mockResolvedValue([{ id: 'muni-tabara', name: 'Tábara Arriba', province: { name: 'Azua' } }]);
+      sectorRepo.find.mockResolvedValue([]);
+
+      const content = `${LEGACY_HEADER}\n${csvRow({ barrio: 'Sajanoa', ciudad: 'Sajanoa' })}`;
+      const result = await service.analyze(makeFile(content), 'user-1');
+
+      expect(result.distinctLocations[0].resolved).toBe(false);
+    });
   });
 
   describe('submitLocationMapping', () => {
