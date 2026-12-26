@@ -9,6 +9,17 @@ export interface LocationMappingTarget {
   createNew?: { name: string; municipalityId: string };
 }
 
+/**
+ * Mapeo de un nombre de "Router" legacy (columna del export WISP anterior) a
+ * un NetworkNodeEntity de Sumtech. Clave en el mapa = buildNetworkNodeKey(row.router)
+ * (ver legacy-field-mappers.ts). "createNew" requiere una Zona ya existente
+ * (zoneId) — crear una Zona nueva se hace aparte, en la pantalla de Zonas.
+ */
+export interface NetworkMappingTarget {
+  nodeId?: string;
+  createNew?: { name: string; zoneId: string };
+}
+
 @Entity({ schema: 'com', name: 'client_import_batches' })
 export class ClientImportBatchEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -43,6 +54,9 @@ export class ClientImportBatchEntity {
 
   @Column({ name: 'location_mapping', type: 'jsonb', default: {} })
   locationMapping: Record<string, LocationMappingTarget>;
+
+  @Column({ name: 'network_mapping', type: 'jsonb', default: {} })
+  networkMapping: Record<string, NetworkMappingTarget>;
 
   @Column({ name: 'uploaded_by', type: 'uuid', nullable: true })
   uploadedBy?: string;

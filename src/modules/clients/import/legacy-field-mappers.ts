@@ -70,7 +70,10 @@ export function parsePlanInternet(raw: string): { speedMbps: number; monthlyPric
   const speedMatch = raw.match(/([\d.]+)\s*mbps/i);
   if (!speedMatch) return null;
 
-  const speedMbps = parseFloat(speedMatch[1]);
+  // Redondeado a entero: PlanEntity.speedMbps es columna "int" — un valor
+  // fraccionario (ej. "1.5 Mbps" en archivos legacy reales) rompe cualquier
+  // query contra esa columna con "invalid input syntax for type integer".
+  const speedMbps = Math.round(parseFloat(speedMatch[1]));
   if (!Number.isFinite(speedMbps) || speedMbps <= 0) return null;
 
   const afterSpeed = raw.slice((speedMatch.index ?? 0) + speedMatch[0].length);
@@ -167,9 +170,146 @@ export function parseSaldo(raw: string): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/**
+ * Precio numérico de respaldo de "Plan Precio" — se usa cuando "Plan
+ * Internet" no trae "Mbps" (ej. "SERVICIO IPTV" -> 450, "Plan Combo 0 -
+ * Solo Cable" -> 1). Nunca se descarta por ser bajo: el principio es no
+ * inventar ni perder información, solo usar el dato que ya está en el
+ * archivo (ver Decisión B, Plan_Implementacion_Importacion_Completa_
+ * Clientes_Legacy.md sección 1).
+ */
+export function parsePlanPrecio(raw: string): number | null {
+  const value = parseSaldo(raw);
+  return value > 0 ? value : null;
+}
+
+export interface ClassifiedLegacyPlan {
+  speedMbps: number;
+  monthlyPrice: number;
+  serviceType: 'INTERNET' | 'TV' | 'DUAL';
+  name: string;
+}
+
+/**
+ * Clasifica un "Plan Internet" legacy para crear/emparejar un PlanEntity.
+ * Si el texto trae "Mbps", usa esa velocidad y prioriza "Plan Precio" como
+ * precio (si viene) sobre el precio embebido en el propio texto — son el
+ * mismo valor en los casos observados, pero "Plan Precio" es la columna
+ * dedicada. Si el texto NO trae "Mbps" (IPTV/Combo/otros), usa "Plan
+ * Precio" como único precio posible; sin ese dato, no hay de dónde sacar un
+ * precio y la fila queda sin contrato (nunca se inventa uno).
+ *
+ * serviceType importa para el ISC a telecomunicaciones (Ley 253-12): 0% en
+ * INTERNET puro, 10% en TV/DUAL — ver resolvePlan() en
+ * clients-import.processor.ts.
+ */
+export function classifyLegacyPlan(raw: string, planPrecio: number | null): ClassifiedLegacyPlan | null {
+  const mbpsParsed = parsePlanInternet(raw);
+  if (mbpsParsed) {
+    return {
+      speedMbps: mbpsParsed.speedMbps,
+      monthlyPrice: planPrecio ?? mbpsParsed.monthlyPrice,
+      serviceType: 'INTERNET',
+      name: `Plan Importado ${mbpsParsed.speedMbps} Mbps`,
+    };
+  }
+
+  if (planPrecio === null) return null;
+
+  const normalized = normalizeGeoName(raw);
+  const label = (raw || '').trim();
+  if (normalized.includes('iptv')) {
+    return { speedMbps: 0, monthlyPrice: planPrecio, serviceType: 'TV', name: `Plan Importado — ${label}` };
+  }
+  if (normalized.includes('combo')) {
+    return { speedMbps: 0, monthlyPrice: planPrecio, serviceType: 'DUAL', name: `Plan Importado — ${label}` };
+  }
+  // Texto sin "Mbps"/"IPTV"/"Combo" pero con "Plan Precio" (ej. "PLAN
+  // TUYO"): no se pierde el cliente ni se inventa un precio — se crea como
+  // INTERNET genérico con el precio real de la columna.
+  return { speedMbps: 0, monthlyPrice: planPrecio, serviceType: 'INTERNET', name: `Plan Importado — ${label}` };
+}
+
+/**
+ * "6/1/2027" -> { raw, fullDate: "2027-01-06", dayOfMonth: 6 }. Mismo patrón
+ * d/m/y que parseInstallDate(); el "Día de Corte" legacy es el día del mes
+ * del ciclo de facturación del cliente, proyectado a su próxima ocurrencia
+ * (confirmado contra datos reales — ver el plan de importación), equivalente
+ * a ContractEntity.billingDay, no una fecha de suspensión literal.
+ */
+export function parseDiaCorte(raw: string): { raw: string; fullDate: string | null; dayOfMonth: number | null } {
+  const trimmed = (raw || '').trim();
+  const match = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!match) return { raw: trimmed, fullDate: null, dayOfMonth: null };
+  const day = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const year = parseInt(match[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return { raw: trimmed, fullDate: null, dayOfMonth: null };
+  return {
+    raw: trimmed,
+    fullDate: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    dayOfMonth: day,
+  };
+}
+
+/** "0, $0.00" / "13, $11050.00" -> { count, amount }. Nunca lanza; sin match = { count: 0, amount: 0 }. */
+export function parsePagosResumen(raw: string): { count: number; amount: number } {
+  const match = (raw || '').match(/^\s*(\d+)\s*,\s*\$?\s*([\d,.-]+)/);
+  if (!match) return { count: 0, amount: 0 };
+  return { count: parseInt(match[1], 10), amount: parseSaldo(match[2]) };
+}
+
+/** "#52169 - 22/12/2026" -> { numero: "52169", fecha: "2026-12-22" }. Null en ambos si no calza el patrón. */
+export function parseUltimaFacturaPagada(raw: string): { numero: string | null; fecha: string | null } {
+  const match = (raw || '').match(/#?(\d+)\s*-\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!match) return { numero: null, fecha: null };
+  const [, numero, d, m, y] = match;
+  const day = parseInt(d, 10);
+  const month = parseInt(m, 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return { numero, fecha: null };
+  return { numero, fecha: `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
+}
+
 /** Clave estable para agrupar filas por ubicación legacy (Barrio + Ciudad/Municipio). */
 export function buildLocationKey(barrio: string, ciudadMunicipio: string): string {
   return `${(barrio || '').trim().toUpperCase()}||${(ciudadMunicipio || '').trim().toUpperCase()}`;
+}
+
+export type NetworkConnectionStatus = 'ACTIVE' | 'SUSPENDED' | 'CUT' | 'PENDING';
+
+const NETWORK_STATUS_SYNONYMS: Record<string, NetworkConnectionStatus> = {
+  activo: 'ACTIVE',
+  active: 'ACTIVE',
+  suspendido: 'SUSPENDED',
+  suspended: 'SUSPENDED',
+  cortado: 'CUT',
+  desconectado: 'CUT',
+  cancelado: 'CUT',
+  cut: 'CUT',
+  pendiente: 'PENDING',
+  pending: 'PENDING',
+};
+
+/**
+ * Mapea el "Estado" legacy al estado de CONEXIÓN de red (distinto del estado
+ * de CONTRATO que arma mapEstadoToContractStatus() — mismo texto origen, dos
+ * destinos independientes, igual que ya lo trataba el script CLI
+ * src/database/scripts/legacy-network-import/build-import-plan.ts). Vacío ->
+ * 'PENDING'. No reconocido -> lanza (nunca asume un estado de red a ciegas;
+ * la fila queda como error para revisión manual, el cliente/contrato ya
+ * creados no se pierden).
+ */
+export function mapConnectionStatus(raw: string): NetworkConnectionStatus {
+  const key = normalizeGeoName(raw);
+  if (!key) return 'PENDING';
+  const mapped = NETWORK_STATUS_SYNONYMS[key];
+  if (!mapped) throw new Error(`Estado de red desconocido: "${raw}".`);
+  return mapped;
+}
+
+/** Clave estable para agrupar filas por nodo de red legacy (columna "Router"). Vacío = sin dato de red en esta fila. */
+export function buildNetworkNodeKey(router: string): string {
+  return normalizeGeoName(router);
 }
 
 /**

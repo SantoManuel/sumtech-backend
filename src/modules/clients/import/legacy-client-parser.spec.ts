@@ -70,15 +70,21 @@ describe('parseLegacyClientCsv', () => {
       planInternet: '50.0 Mbps 1600.00',
       fechaInstalacion: '20/01/2024 12:55',
       saldo: '200,00',
+      usuario: 't1@tecmas',
+      servicio: 't1',
+      ip: '192.168.60.100',
+      router: 'RB Las Yayas',
+      zona: 'RB Las Yayas',
     });
   });
 
-  it('ignora Usuario/Servicio/Ip/Router/Zona/Accion (no son responsabilidad de este import)', () => {
+  it('reconoce Usuario/Servicio/Ip/Router/Zona (Fase 3: el mismo import vincula el acceso de red); ignora Accion', () => {
     const content = `${LEGACY_HEADER}\n${sampleRow()}`;
     const result = parseLegacyClientCsv(content);
-    expect(result.rows[0]).not.toHaveProperty('usuario');
-    expect(result.rows[0]).not.toHaveProperty('ip');
-    expect(result.rows[0]).not.toHaveProperty('router');
+    expect(result.rows[0].usuario).toBe('t1@tecmas');
+    expect(result.rows[0].ip).toBe('192.168.60.100');
+    expect(result.rows[0].router).toBe('RB Las Yayas');
+    expect(result.rows[0]).not.toHaveProperty('accion');
   });
 
   it('tolera columnas reordenadas (mapeo por nombre de encabezado, no por posición)', () => {

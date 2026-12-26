@@ -11,6 +11,7 @@ import { AddressEntity } from './entities/address.entity';
 import { AddressGpsRequestEntity } from './entities/address-gps-request.entity';
 import { AiChatbotClientService } from '../ai-chatbot/ai-chatbot-client.service';
 import { ContractEntity } from './entities/contract.entity';
+import { ClientLegacyBillingSnapshotEntity } from './entities/client-legacy-billing-snapshot.entity';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../users/entities/role.entity';
 import { InvoiceEntity } from '../invoicing/entities/invoice.entity';
@@ -70,6 +71,8 @@ export class ClientsService {
     private readonly sectorRepository: Repository<SectorEntity>,
     @InjectRepository(AddressGpsRequestEntity)
     private readonly gpsRequestRepository: Repository<AddressGpsRequestEntity>,
+    @InjectRepository(ClientLegacyBillingSnapshotEntity)
+    private readonly legacySnapshotRepository: Repository<ClientLegacyBillingSnapshotEntity>,
     private readonly aiChatbotClient: AiChatbotClientService,
     private readonly eventEmitter: EventEmitter2,
     private readonly pdfGenerator: PdfGeneratorService,
@@ -805,6 +808,22 @@ export class ClientsService {
       relations: ['contract', 'contract.plan'],
       order: { issuedAt: 'DESC' },
     });
+  }
+
+  /**
+   * Snapshot de solo lectura del historial de facturación del sistema
+   * anterior (ver ClientLegacyBillingSnapshotEntity) — 1 por contrato
+   * importado masivamente; un cliente sin importación legacy no tiene
+   * ninguno. Nunca participa en la lógica de facturación en vivo.
+   */
+  async getLegacyBillingSnapshots(clientId: string): Promise<ClientLegacyBillingSnapshotEntity[]> {
+    await this.findById(clientId);
+    return this.legacySnapshotRepository
+      .createQueryBuilder('snapshot')
+      .innerJoin('snapshot.contract', 'contract')
+      .where('contract.clientId = :clientId', { clientId })
+      .orderBy('snapshot.createdAt', 'DESC')
+      .getMany();
   }
 
   /**

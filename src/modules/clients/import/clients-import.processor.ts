@@ -4,8 +4,9 @@ import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { In, Repository } from 'typeorm';
 import { Job } from 'bullmq';
 import * as bcrypt from 'bcrypt';
-import { ClientImportBatchEntity, LocationMappingTarget } from '../entities/client-import-batch.entity';
+import { ClientImportBatchEntity, LocationMappingTarget, NetworkMappingTarget } from '../entities/client-import-batch.entity';
 import { ClientImportRowErrorEntity } from '../entities/client-import-row-error.entity';
+import { ClientLegacyBillingSnapshotEntity } from '../entities/client-legacy-billing-snapshot.entity';
 import { ClientEntity } from '../entities/client.entity';
 import { AddressEntity } from '../entities/address.entity';
 import { ContractEntity } from '../entities/contract.entity';
@@ -18,18 +19,27 @@ import { RoleEntity } from '../../users/entities/role.entity';
 import { Role } from '../../../common/enums/role.enum';
 import { generateRandomPassword } from '../clients.service';
 import { MinioStorageService } from '../../storage/minio-storage.service';
+import { NetworkNodeEntity } from '../../network/entities/network-node.entity';
+import { NetworkProvisioningService } from '../../network/network-provisioning.service';
 import { parseLegacyClientFile } from './legacy-client-parser';
 import { LegacyClientRow } from './legacy-client-row.types';
 import {
   buildLocationKey,
+  buildNetworkNodeKey,
+  ClassifiedLegacyPlan,
+  classifyLegacyPlan,
   inferDocType,
+  mapConnectionStatus,
   mapEstadoToContractStatus,
   matchPlanByName,
   normalizeDocNumber,
+  parseDiaCorte,
   parseGpsCoordinates,
   parseInstallDate,
-  parsePlanInternet,
+  parsePagosResumen,
+  parsePlanPrecio,
   parseSaldo,
+  parseUltimaFacturaPagada,
 } from './legacy-field-mappers';
 import { CLIENTS_IMPORT_QUEUE } from './clients-import.service';
 import { buildCredentialsReportCsv, ImportedClientCredentials } from './credentials-report';
@@ -75,6 +85,8 @@ export class ClientsImportProcessor extends WorkerHost {
     private readonly batchRepository: Repository<ClientImportBatchEntity>,
     @InjectRepository(ClientImportRowErrorEntity)
     private readonly rowErrorRepository: Repository<ClientImportRowErrorEntity>,
+    @InjectRepository(ClientLegacyBillingSnapshotEntity)
+    private readonly legacySnapshotRepository: Repository<ClientLegacyBillingSnapshotEntity>,
     @InjectRepository(ClientEntity)
     private readonly clientRepository: Repository<ClientEntity>,
     @InjectRepository(AddressEntity)
@@ -91,6 +103,9 @@ export class ClientsImportProcessor extends WorkerHost {
     private readonly userRepository: Repository<UserEntity>,
     @InjectRepository(RoleEntity)
     private readonly roleRepository: Repository<RoleEntity>,
+    @InjectRepository(NetworkNodeEntity)
+    private readonly networkNodeRepository: Repository<NetworkNodeEntity>,
+    private readonly networkProvisioningService: NetworkProvisioningService,
     private readonly minioStorage: MinioStorageService,
     private readonly tenantContext: TenantContextService,
     private readonly connectionManager: TenantConnectionManagerService,
@@ -144,6 +159,7 @@ export class ClientsImportProcessor extends WorkerHost {
       const existingPlans = await this.planRepository.find({ where: { isActive: true } });
       const planCache = new Map<string, PlanEntity>();
       const sectorCache = new Map<string, SectorEntity>();
+      const nodeCache = new Map<string, NetworkNodeEntity>();
       const credentialsCollected: ImportedClientCredentials[] = [];
 
       let processedRows = 0;
@@ -154,7 +170,16 @@ export class ClientsImportProcessor extends WorkerHost {
       for (const chunk of chunkArray(rows, CHUNK_SIZE)) {
         for (const row of chunk) {
           try {
-            const outcome = await this.processRow(row, batch, clientsByNormalizedDoc, existingPlans, planCache, sectorCache, credentialsCollected);
+            const outcome = await this.processRow(
+              row,
+              batch,
+              clientsByNormalizedDoc,
+              existingPlans,
+              planCache,
+              sectorCache,
+              nodeCache,
+              credentialsCollected,
+            );
             if (outcome === 'created') createdCount++;
             else updatedCount++;
           } catch (error: any) {
@@ -217,6 +242,7 @@ export class ClientsImportProcessor extends WorkerHost {
     existingPlans: PlanEntity[],
     planCache: Map<string, PlanEntity>,
     sectorCache: Map<string, SectorEntity>,
+    nodeCache: Map<string, NetworkNodeEntity>,
     credentialsCollected: ImportedClientCredentials[],
   ): Promise<RowOutcome> {
     if (!row.nombre.trim()) throw new Error('Falta el nombre del cliente.');
@@ -284,14 +310,22 @@ export class ClientsImportProcessor extends WorkerHost {
     }
     address = await this.addressRepository.save(address);
 
-    // "20.0 Mbps 850.00" se parsea directo; "PYME Basico 2800.00" (tiers
-    // empresariales sin velocidad explícita en el texto) se resuelve por
-    // nombre+precio contra el catálogo — ver matchPlanByName().
-    const parsedPlan = this.resolveParsedPlan(row.planInternet, existingPlans);
+    // "20.0 Mbps 850.00" se parsea directo, usando "Plan Precio" como precio
+    // autoritativo cuando viene; "SERVICIO IPTV"/"COMBO .../Solo Cable" (sin
+    // "Mbps" en el texto) se resuelven con "Plan Precio" como único precio
+    // posible; "PYME Basico 2800.00" (tiers empresariales legados sin
+    // velocidad ni Plan Precio en ESTA fila) se resuelve por nombre+precio
+    // contra el catálogo — ver classifyLegacyPlan()/matchPlanByName().
+    const parsedPlan = this.resolveParsedPlan(row, existingPlans);
     if (parsedPlan) {
       const plan = await this.resolvePlan(parsedPlan, planCache);
       const { status } = mapEstadoToContractStatus(row.estado);
       const startDate = parseInstallDate(row.fechaInstalacion) || new Date().toISOString().slice(0, 10);
+      // "Día de Corte" legacy es el día del mes del ciclo de facturación del
+      // cliente (confirmado contra datos reales, no una fecha de suspensión
+      // literal) — alimenta billingDay solo al CREAR el contrato, nunca al
+      // actualizar uno ya existente (mismo criterio que planId/status).
+      const diaCorte = parseDiaCorte(row.diaCorte);
 
       let contract = await this.contractRepository.findOne({ where: { clientId: client.id }, order: { createdAt: 'DESC' } });
       if (!contract || contract.status === 'TERMINATED') {
@@ -301,7 +335,7 @@ export class ClientsImportProcessor extends WorkerHost {
           planId: plan.id,
           addressId: address.id,
           startDate,
-          billingDay: 15,
+          billingDay: diaCorte.dayOfMonth ?? 15,
           status,
         });
       } else {
@@ -330,6 +364,25 @@ export class ClientsImportProcessor extends WorkerHost {
             }),
           );
         }
+      }
+
+      await this.upsertLegacyBillingSnapshot(contract.id, batch.id, row, diaCorte, saldo);
+
+      // Vincula el PPPoE/IP/nodo YA configurado en el equipo real — NUNCA
+      // ejecuta ningún comando en el MikroTik/OLT, solo guarda en la base de
+      // datos (NetworkProvisioningService.importLegacyAccess hace upsert
+      // puro por contractId). Se salta por completo si la fila no trae
+      // ningún dato de red (archivo sin esas columnas, o fila vacía en ellas).
+      const hasNetworkData = [row.router, row.usuario, row.servicio, row.ip].some((v) => (v || '').trim());
+      if (hasNetworkData) {
+        const node = await this.resolveNetworkNode(row.router, batch.networkMapping, nodeCache);
+        await this.networkProvisioningService.importLegacyAccess(contract.id, {
+          nodeId: node?.id,
+          username: row.usuario?.trim() || undefined,
+          serviceAlias: row.servicio?.trim() || undefined,
+          ipAddress: row.ip?.trim() || undefined,
+          connectionStatus: mapConnectionStatus(row.estado),
+        });
       }
     }
 
@@ -432,39 +485,95 @@ export class ClientsImportProcessor extends WorkerHost {
   }
 
   /**
-   * "20.0 Mbps 850.00" se resuelve directo vía parsePlanInternet(). Los tiers
-   * empresariales legados (ej. "PYME Basico 2800.00") no traen velocidad en
-   * el texto, así que se buscan por nombre+precio exactos contra el
-   * catálogo — si el nombre+precio no coincide con ningún PlanEntity, no hay
-   * forma segura de inventar una velocidad, así que la fila queda sin
-   * contrato (igual que antes) en vez de crear un plan con datos incorrectos.
+   * Resuelve el nodo de red (MikroTik/OLT) contra el mapeo ya confirmado por
+   * el admin (ver ClientsImportService.submitNetworkMapping()) — nunca
+   * adivina ni crea un nodo "a ciegas" fuera de ese mapeo explícito, igual
+   * que resolveSector() con las ubicaciones. "createNew" se usa poco en la
+   * práctica (un nodo representa un equipo físico real que normalmente YA
+   * está dado de alta en Sumtech); lo más común es emparejar por nodeId.
    */
-  private resolveParsedPlan(raw: string, existingPlans: PlanEntity[]): { speedMbps: number; monthlyPrice: number } | null {
-    const parsed = parsePlanInternet(raw);
-    if (parsed) return parsed;
+  private async resolveNetworkNode(
+    rawRouter: string,
+    networkMapping: Record<string, NetworkMappingTarget>,
+    nodeCache: Map<string, NetworkNodeEntity>,
+  ): Promise<NetworkNodeEntity | undefined> {
+    const router = (rawRouter || '').trim();
+    if (!router) return undefined;
 
-    const namedMatch = matchPlanByName(raw, existingPlans);
-    return namedMatch ? { speedMbps: namedMatch.speedMbps, monthlyPrice: Number(namedMatch.monthlyPrice) } : null;
+    const key = buildNetworkNodeKey(router);
+    const cached = nodeCache.get(key);
+    if (cached) return cached;
+
+    const target = networkMapping[key];
+    if (!target) {
+      throw new Error(`Nodo de red "${router}" no tiene mapeo resuelto.`);
+    }
+
+    let node: NetworkNodeEntity | null;
+    if (target.nodeId) {
+      node = await this.networkNodeRepository.findOneBy({ id: target.nodeId });
+      if (!node) throw new Error(`Nodo de red mapeado ${target.nodeId} ya no existe.`);
+    } else if (target.createNew) {
+      node =
+        (await this.networkNodeRepository.findOneBy({ name: target.createNew.name })) ||
+        (await this.networkNodeRepository.save(
+          this.networkNodeRepository.create({ name: target.createNew.name, zoneId: target.createNew.zoneId }),
+        ));
+    } else {
+      throw new Error(`Mapeo de red inválido para "${router}".`);
+    }
+
+    nodeCache.set(key, node);
+    return node;
   }
 
-  private async resolvePlan(parsed: { speedMbps: number; monthlyPrice: number }, planCache: Map<string, PlanEntity>): Promise<PlanEntity> {
-    const cacheKey = `${parsed.speedMbps}|${parsed.monthlyPrice}`;
+  /**
+   * "20.0 Mbps 850.00" y "SERVICIO IPTV"/"COMBO .../Solo Cable" se resuelven
+   * vía classifyLegacyPlan() (usa "Plan Precio" como respaldo/autoritativo,
+   * ver legacy-field-mappers.ts). Los tiers empresariales legados sin
+   * velocidad NI "Plan Precio" en esta fila (ej. "PYME Basico 2800.00") se
+   * buscan por nombre+precio exactos contra el catálogo ya existente — si no
+   * hay match único, la fila queda sin contrato en vez de inventar un plan.
+   */
+  private resolveParsedPlan(row: LegacyClientRow, existingPlans: PlanEntity[]): ClassifiedLegacyPlan | null {
+    const planPrecio = parsePlanPrecio(row.planPrecio);
+    const classified = classifyLegacyPlan(row.planInternet, planPrecio);
+    if (classified) return classified;
+
+    const namedMatch = matchPlanByName(row.planInternet, existingPlans);
+    return namedMatch
+      ? {
+          speedMbps: namedMatch.speedMbps,
+          monthlyPrice: Number(namedMatch.monthlyPrice),
+          serviceType: namedMatch.serviceType,
+          name: namedMatch.name,
+        }
+      : null;
+  }
+
+  private async resolvePlan(parsed: ClassifiedLegacyPlan, planCache: Map<string, PlanEntity>): Promise<PlanEntity> {
+    const cacheKey = `${parsed.speedMbps}|${parsed.monthlyPrice}|${parsed.serviceType}`;
     const cached = planCache.get(cacheKey);
     if (cached) return cached;
 
     let plan = await this.planRepository.findOne({
-      where: { speedMbps: parsed.speedMbps, monthlyPrice: parsed.monthlyPrice as any },
+      where: { speedMbps: parsed.speedMbps, monthlyPrice: parsed.monthlyPrice as any, serviceType: parsed.serviceType },
     });
     if (!plan) {
+      // El ISC a telecomunicaciones (Ley 253-12) es 0% en INTERNET puro y
+      // 10% en TV/DUAL — mismo default que PlansService.create(), replicado
+      // aquí para no acoplar el import a ese servicio.
+      const iscRate = parsed.serviceType === 'INTERNET' ? 0 : 0.1;
       plan = await this.planRepository.save(
         this.planRepository.create({
-          name: `Plan Importado ${parsed.speedMbps} Mbps`,
-          serviceType: 'INTERNET',
+          name: parsed.name,
+          serviceType: parsed.serviceType,
           speedMbps: parsed.speedMbps,
           tvChannelsCount: 0,
           monthlyPrice: parsed.monthlyPrice,
           itbisRate: 0.18,
           cdtRate: 0.02,
+          iscRate,
           isFeatured: false,
           isActive: true,
         }),
@@ -472,5 +581,45 @@ export class ClientsImportProcessor extends WorkerHost {
     }
     planCache.set(cacheKey, plan);
     return plan;
+  }
+
+  /**
+   * Snapshot de solo lectura del historial de facturación del sistema
+   * anterior (Estado Facturas / Día de Corte / Pagos Pendientes-Realizados /
+   * Última Factura Pagada / Descuento) — 1 por contrato, nunca participa en
+   * la lógica de facturación en vivo. "Descuento" vive aquí, no en
+   * ContractEntity: se aplica al momento de cobrar (POS), no es un atributo
+   * del plan/contrato (Decisión A del plan de importación).
+   */
+  private async upsertLegacyBillingSnapshot(
+    contractId: string,
+    importBatchId: string,
+    row: LegacyClientRow,
+    diaCorte: { raw: string; fullDate: string | null },
+    saldo: number,
+  ): Promise<void> {
+    const pendientes = parsePagosResumen(row.pagosPendientes);
+    const realizados = parsePagosResumen(row.pagosRealizados);
+    const ultimaFactura = parseUltimaFacturaPagada(row.ultimaFacturaPagada);
+
+    const snapshotData = {
+      contractId,
+      importBatchId,
+      estadoFacturasRaw: (row.estadoFacturas || '').trim() || null,
+      diaCorteRaw: diaCorte.raw || null,
+      diaCorteFecha: diaCorte.fullDate,
+      pagosPendientesCount: pendientes.count,
+      pagosPendientesAmount: pendientes.amount,
+      pagosRealizadosCount: realizados.count,
+      pagosRealizadosAmount: realizados.amount,
+      ultimaFacturaPagadaNumero: ultimaFactura.numero,
+      ultimaFacturaPagadaFecha: ultimaFactura.fecha,
+      saldoOriginal: saldo,
+      descuentoOriginal: parseSaldo(row.descuento),
+    };
+
+    const existing = await this.legacySnapshotRepository.findOneBy({ contractId });
+    const snapshot = existing ? Object.assign(existing, snapshotData) : this.legacySnapshotRepository.create(snapshotData);
+    await this.legacySnapshotRepository.save(snapshot);
   }
 }

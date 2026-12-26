@@ -16,6 +16,7 @@ import { DgiiClientService } from '../invoicing/dgii/dgii-client.service';
 import { ContractSignaturesService } from '../contract-signatures/contract-signatures.service';
 import { SectorEntity } from '../geography/entities/sector.entity';
 import { AddressGpsRequestEntity } from './entities/address-gps-request.entity';
+import { ClientLegacyBillingSnapshotEntity } from './entities/client-legacy-billing-snapshot.entity';
 import { AiChatbotClientService } from '../ai-chatbot/ai-chatbot-client.service';
 import { BillingCycleService } from '../billing/billing-cycle.service';
 import { BillingSettingsService } from '../billing/billing-settings.service';
@@ -43,6 +44,7 @@ describe('ClientsService - contratos y facturas (Fase 5 backend)', () => {
   let roleRepo: any;
   let sectorRepo: any;
   let gpsRequestRepo: any;
+  let legacySnapshotRepo: any;
   let aiChatbotClient: any;
 
   beforeEach(async () => {
@@ -121,6 +123,15 @@ describe('ClientsService - contratos y facturas (Fase 5 backend)', () => {
       create: jest.fn((dto: any) => dto),
       save: jest.fn((entity: any) => Promise.resolve({ id: 'gps-request-1', ...entity })),
     };
+    const legacySnapshotQueryBuilder: any = {
+      innerJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([]),
+    };
+    legacySnapshotRepo = {
+      createQueryBuilder: jest.fn(() => legacySnapshotQueryBuilder),
+    };
     aiChatbotClient = {
       sendWhatsAppMessage: jest.fn().mockResolvedValue(true),
       getConversationByExternalId: jest.fn(),
@@ -156,6 +167,7 @@ describe('ClientsService - contratos y facturas (Fase 5 backend)', () => {
         { provide: getRepositoryToken(PlanEntity), useValue: planRepo },
         { provide: getRepositoryToken(SectorEntity), useValue: sectorRepo },
         { provide: getRepositoryToken(AddressGpsRequestEntity), useValue: gpsRequestRepo },
+        { provide: getRepositoryToken(ClientLegacyBillingSnapshotEntity), useValue: legacySnapshotRepo },
         { provide: AiChatbotClientService, useValue: aiChatbotClient },
         { provide: EventEmitter2, useValue: eventEmitter },
         { provide: PdfGeneratorService, useValue: pdfGenerator },
@@ -970,6 +982,31 @@ describe('ClientsService - contratos y facturas (Fase 5 backend)', () => {
         expect.objectContaining({ portalCredentials: undefined }),
       );
       expect(clientRepo.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getLegacyBillingSnapshots', () => {
+    it('lanza NotFoundException si el cliente no existe', async () => {
+      clientRepo.findOne.mockResolvedValue(null);
+
+      await expect(service.getLegacyBillingSnapshots('client-x')).rejects.toThrow(NotFoundException);
+    });
+
+    it('filtra por el clientId del contrato vinculado (join, no columna propia)', async () => {
+      const qb = legacySnapshotRepo.createQueryBuilder();
+      qb.getMany.mockResolvedValue([{ id: 'snap-1', contractId: 'contract-1', estadoFacturasRaw: 'Pagadas' }]);
+
+      const result = await service.getLegacyBillingSnapshots('client-1');
+
+      expect(legacySnapshotRepo.createQueryBuilder).toHaveBeenCalledWith('snapshot');
+      expect(qb.innerJoin).toHaveBeenCalledWith('snapshot.contract', 'contract');
+      expect(qb.where).toHaveBeenCalledWith('contract.clientId = :clientId', { clientId: 'client-1' });
+      expect(result).toEqual([{ id: 'snap-1', contractId: 'contract-1', estadoFacturasRaw: 'Pagadas' }]);
+    });
+
+    it('cliente sin snapshots (alta manual, no importado) devuelve array vacío', async () => {
+      const result = await service.getLegacyBillingSnapshots('client-1');
+      expect(result).toEqual([]);
     });
   });
 

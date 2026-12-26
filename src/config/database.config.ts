@@ -77,6 +77,7 @@ import { CompanyProfileEntity } from '../modules/company/entities/company-profil
 import { MailSettingsEntity } from '../modules/mail/entities/mail-settings.entity';
 import { ClientImportBatchEntity } from '../modules/clients/entities/client-import-batch.entity';
 import { ClientImportRowErrorEntity } from '../modules/clients/entities/client-import-row-error.entity';
+import { ClientLegacyBillingSnapshotEntity } from '../modules/clients/entities/client-legacy-billing-snapshot.entity';
 
 // OLT & ONU
 import { OltEntity } from '../modules/olt/entities/olt.entity';
@@ -135,6 +136,7 @@ export const entities = [
   SuspensionHistoryEntity,
   ClientImportBatchEntity,
   ClientImportRowErrorEntity,
+  ClientLegacyBillingSnapshotEntity,
   // inv
   ProductEntity,
   SerialNumberEntity,

@@ -4,7 +4,8 @@ import { LegacyClientRow, LegacyClientParseResult } from './legacy-client-row.ty
 
 /**
  * Encabezados del export legacy relevantes para clientes (subconjunto de las
- * 17 columnas del sistema WISP anterior — ver el análisis de migración).
+ * 24 columnas del sistema WISP anterior — ver el análisis de migración y
+ * Plan_Implementacion_Importacion_Completa_Clientes_Legacy.md, sección 4.2).
  * Usuario/Servicio/Ip/Router/Zona/Acción no se mapean aquí: son del módulo
  * de red (ver legacy-client-row.types.ts).
  */
@@ -20,6 +21,18 @@ const HEADER_FIELD_MAP: Record<string, keyof LegacyClientRow> = {
   'plan internet': 'planInternet',
   'fecha instalacion': 'fechaInstalacion',
   saldo: 'saldo',
+  'plan precio': 'planPrecio',
+  descuento: 'descuento',
+  'dia de corte': 'diaCorte',
+  'estado facturas': 'estadoFacturas',
+  'pagos pendientes': 'pagosPendientes',
+  'pagos realizados': 'pagosRealizados',
+  'ultima factura pagada': 'ultimaFacturaPagada',
+  zona: 'zona',
+  router: 'router',
+  usuario: 'usuario',
+  servicio: 'servicio',
+  ip: 'ip',
 };
 
 const MIN_RECOGNIZED_HEADERS = 5;

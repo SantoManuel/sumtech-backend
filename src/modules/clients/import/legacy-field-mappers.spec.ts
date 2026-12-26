@@ -10,6 +10,11 @@ import {
   parseGpsCoordinates,
   parseSaldo,
   buildLocationKey,
+  parsePlanPrecio,
+  classifyLegacyPlan,
+  parseDiaCorte,
+  parsePagosResumen,
+  parseUltimaFacturaPagada,
 } from './legacy-field-mappers';
 
 describe('normalizeDocNumber', () => {
@@ -78,6 +83,10 @@ describe('parsePlanInternet', () => {
 
   it('vacío -> null', () => {
     expect(parsePlanInternet('')).toBeNull();
+  });
+
+  it('redondea velocidades fraccionarias (ej. "1.5 Mbps 650.00" del archivo real de Los Toros) — PlanEntity.speedMbps es columna int, un float rompe la query con "invalid input syntax for type integer"', () => {
+    expect(parsePlanInternet('1.5 Mbps 650.00')).toEqual({ speedMbps: 2, monthlyPrice: 650 });
   });
 });
 
@@ -203,5 +212,117 @@ describe('buildLocationKey', () => {
 
   it('barrios distintos producen claves distintas', () => {
     expect(buildLocationKey('Las Yayas', 'Azua')).not.toBe(buildLocationKey('Ensanche Ozama', 'Azua'));
+  });
+});
+
+describe('parsePlanPrecio', () => {
+  it('parsea "850,00" -> 850', () => {
+    expect(parsePlanPrecio('850,00')).toBe(850);
+  });
+
+  it('nunca descarta un precio bajo (ej. "1,00" del caso "Solo Cable") — Decisión B', () => {
+    expect(parsePlanPrecio('1,00')).toBe(1);
+  });
+
+  it('vacío o "0" -> null (no hay precio de donde partir)', () => {
+    expect(parsePlanPrecio('')).toBeNull();
+    expect(parsePlanPrecio('0,00')).toBeNull();
+  });
+});
+
+describe('classifyLegacyPlan', () => {
+  it('"20Mbps 850.00" con Plan Precio=850 -> INTERNET, prioriza Plan Precio', () => {
+    expect(classifyLegacyPlan('20Mbps 850.00', 850)).toEqual({
+      speedMbps: 20,
+      monthlyPrice: 850,
+      serviceType: 'INTERNET',
+      name: 'Plan Importado 20 Mbps',
+    });
+  });
+
+  it('con "Mbps" pero SIN Plan Precio, usa el precio embebido en el texto', () => {
+    expect(classifyLegacyPlan('50.0 Mbps 1600.00', null)).toEqual({
+      speedMbps: 50,
+      monthlyPrice: 1600,
+      serviceType: 'INTERNET',
+      name: 'Plan Importado 50 Mbps',
+    });
+  });
+
+  it('"SERVICIO IPTV" sin "Mbps", con Plan Precio -> TV (ISC 10% vía serviceType, no INTERNET)', () => {
+    expect(classifyLegacyPlan('SERVICIO IPTV', 450)).toEqual({
+      speedMbps: 0,
+      monthlyPrice: 450,
+      serviceType: 'TV',
+      name: 'Plan Importado — SERVICIO IPTV',
+    });
+  });
+
+  it('"COMBO BASICO/850+450" sin "Mbps", con Plan Precio -> DUAL', () => {
+    expect(classifyLegacyPlan('COMBO BASICO/850+450', 1300)).toEqual({
+      speedMbps: 0,
+      monthlyPrice: 1300,
+      serviceType: 'DUAL',
+      name: 'Plan Importado — COMBO BASICO/850+450',
+    });
+  });
+
+  it('"Plan Combo 0 - Solo Cable" con Plan Precio=$1 SÍ se clasifica (no se descarta por precio bajo — Decisión B)', () => {
+    expect(classifyLegacyPlan('Plan Combo 0 - Solo Cable', 1)).toEqual({
+      speedMbps: 0,
+      monthlyPrice: 1,
+      serviceType: 'DUAL',
+      name: 'Plan Importado — Plan Combo 0 - Solo Cable',
+    });
+  });
+
+  it('texto sin "Mbps"/IPTV/Combo pero con Plan Precio (ej. "PLAN TUYO") -> INTERNET genérico, no se pierde', () => {
+    expect(classifyLegacyPlan('PLAN TUYO', 750)).toEqual({
+      speedMbps: 0,
+      monthlyPrice: 750,
+      serviceType: 'INTERNET',
+      name: 'Plan Importado — PLAN TUYO',
+    });
+  });
+
+  it('sin "Mbps" y sin Plan Precio -> null (no hay de dónde sacar un precio, nunca se inventa)', () => {
+    expect(classifyLegacyPlan('Plan Corporativo Especial', null)).toBeNull();
+  });
+});
+
+describe('parseDiaCorte', () => {
+  it('"6/1/2027" -> día 6, fecha completa 2027-01-06', () => {
+    expect(parseDiaCorte('6/1/2027')).toEqual({ raw: '6/1/2027', fullDate: '2027-01-06', dayOfMonth: 6 });
+  });
+
+  it('vacío o formato irreconocible -> dayOfMonth null (el llamador cae al default)', () => {
+    expect(parseDiaCorte('')).toEqual({ raw: '', fullDate: null, dayOfMonth: null });
+    expect(parseDiaCorte('no aplica')).toEqual({ raw: 'no aplica', fullDate: null, dayOfMonth: null });
+  });
+});
+
+describe('parsePagosResumen', () => {
+  it('"0, $0.00" -> count 0, amount 0', () => {
+    expect(parsePagosResumen('0, $0.00')).toEqual({ count: 0, amount: 0 });
+  });
+
+  it('"13, $11050.00" -> count 13, amount 11050', () => {
+    expect(parsePagosResumen('13, $11050.00')).toEqual({ count: 13, amount: 11050 });
+  });
+
+  it('vacío o formato irreconocible -> { count: 0, amount: 0 }, nunca lanza', () => {
+    expect(parsePagosResumen('')).toEqual({ count: 0, amount: 0 });
+    expect(parsePagosResumen('texto raro')).toEqual({ count: 0, amount: 0 });
+  });
+});
+
+describe('parseUltimaFacturaPagada', () => {
+  it('"#52169 - 22/12/2026" -> numero 52169, fecha 2026-12-22', () => {
+    expect(parseUltimaFacturaPagada('#52169 - 22/12/2026')).toEqual({ numero: '52169', fecha: '2026-12-22' });
+  });
+
+  it('vacío o formato irreconocible -> ambos null', () => {
+    expect(parseUltimaFacturaPagada('')).toEqual({ numero: null, fecha: null });
+    expect(parseUltimaFacturaPagada('sin factura')).toEqual({ numero: null, fecha: null });
   });
 });

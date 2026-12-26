@@ -3,19 +3,32 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Repository } from 'typeorm';
 import { Queue } from 'bullmq';
-import { ClientImportBatchEntity, ClientImportFormat, LocationMappingTarget } from '../entities/client-import-batch.entity';
+import {
+  ClientImportBatchEntity,
+  ClientImportFormat,
+  LocationMappingTarget,
+  NetworkMappingTarget,
+} from '../entities/client-import-batch.entity';
 import { ClientImportRowErrorEntity } from '../entities/client-import-row-error.entity';
 import { PlanEntity } from '../../plans/entities/plan.entity';
 import { SectorEntity } from '../../geography/entities/sector.entity';
 import { MunicipalityEntity } from '../../geography/entities/municipality.entity';
+import { NetworkNodeEntity } from '../../network/entities/network-node.entity';
+import { ZoneEntity } from '../../network/entities/zone.entity';
 import { MinioStorageService } from '../../storage/minio-storage.service';
 import { TenantContextService } from '../../../common/tenancy/tenant-context.service';
 import { PaginationDto } from '../../../common/dto/pagination.dto';
 import { SubmitLocationMappingDto } from '../dto/submit-location-mapping.dto';
+import { SubmitNetworkMappingDto } from '../dto/submit-network-mapping.dto';
 import { parseLegacyClientFile } from './legacy-client-parser';
-import { buildLocationKey, matchPlanByName, normalizeGeoName, parsePlanInternet } from './legacy-field-mappers';
+import { buildLocationKey, buildNetworkNodeKey, matchPlanByName, normalizeGeoName, parsePlanInternet } from './legacy-field-mappers';
 import { LegacyClientRow } from './legacy-client-row.types';
-import { ClientImportAnalysisResult, DistinctLocationSummary, DistinctPlanSummary } from './client-import-analysis.types';
+import {
+  ClientImportAnalysisResult,
+  DistinctLocationSummary,
+  DistinctNetworkNodeSummary,
+  DistinctPlanSummary,
+} from './client-import-analysis.types';
 
 export const CLIENTS_IMPORT_QUEUE = 'clients-import';
 
@@ -25,6 +38,12 @@ interface AutoResolvedLocation {
   municipalityName: string;
   sectorName: string;
   sectorIsNew: boolean;
+}
+
+interface AutoResolvedNetworkNode {
+  target: NetworkMappingTarget;
+  nodeId: string;
+  nodeName: string;
 }
 
 @Injectable()
@@ -40,6 +59,10 @@ export class ClientsImportService {
     private readonly sectorRepository: Repository<SectorEntity>,
     @InjectRepository(MunicipalityEntity)
     private readonly municipalityRepository: Repository<MunicipalityEntity>,
+    @InjectRepository(NetworkNodeEntity)
+    private readonly networkNodeRepository: Repository<NetworkNodeEntity>,
+    @InjectRepository(ZoneEntity)
+    private readonly zoneRepository: Repository<ZoneEntity>,
     private readonly minioStorage: MinioStorageService,
     @InjectQueue(CLIENTS_IMPORT_QUEUE)
     private readonly importQueue: Queue,
@@ -61,6 +84,8 @@ export class ClientsImportService {
 
     const autoResolved = await this.autoResolveLocations(rows);
     const distinctLocations = this.summarizeLocations(rows, autoResolved);
+    const autoResolvedNodes = await this.autoResolveNetworkNodes(rows);
+    const distinctNetworkNodes = this.summarizeNetworkNodes(rows, autoResolvedNodes);
     const distinctPlans = await this.summarizePlans(rows);
     const rowsMissingRequiredFields = rows.filter((row) => !row.nombre.trim() || !row.docNumber.trim()).length;
 
@@ -68,7 +93,12 @@ export class ClientsImportService {
     for (const [key, value] of autoResolved) {
       locationMapping[key] = value.target;
     }
-    const unresolvedCount = distinctLocations.filter((loc) => !loc.resolved).length;
+    const networkMapping: Record<string, NetworkMappingTarget> = {};
+    for (const [key, value] of autoResolvedNodes) {
+      networkMapping[key] = value.target;
+    }
+    const unresolvedCount =
+      distinctLocations.filter((loc) => !loc.resolved).length + distinctNetworkNodes.filter((n) => !n.resolved).length;
 
     const batch = await this.batchRepository.save(
       this.batchRepository.create({
@@ -79,6 +109,7 @@ export class ClientsImportService {
         totalRows: rows.length,
         uploadedBy: uploadedByUserId,
         locationMapping,
+        networkMapping,
       }),
     );
 
@@ -88,6 +119,7 @@ export class ClientsImportService {
       totalRows: rows.length,
       recognizedColumns,
       distinctLocations,
+      distinctNetworkNodes,
       distinctPlans,
       rowsMissingRequiredFields,
     };
@@ -134,10 +166,74 @@ export class ClientsImportService {
     const missingKeys = [...distinctKeys].filter((key) => !updatedMapping[key]);
 
     batch.locationMapping = updatedMapping;
-    batch.status = missingKeys.length === 0 ? 'MAPPED' : 'ANALYZED';
+    batch.status = this.isFullyResolved(missingKeys, rows, batch.networkMapping) ? 'MAPPED' : 'ANALYZED';
     await this.batchRepository.save(batch);
 
     return { resolved: missingKeys.length === 0, missingKeys };
+  }
+
+  async submitNetworkMapping(
+    batchId: string,
+    dto: SubmitNetworkMappingDto,
+  ): Promise<{ resolved: boolean; missingKeys: string[] }> {
+    const batch = await this.getBatchOrFail(batchId);
+    if (batch.status !== 'ANALYZED' && batch.status !== 'MAPPED') {
+      throw new BadRequestException(`No se puede editar el mapeo de red de un batch en estado ${batch.status}.`);
+    }
+
+    const updatedMapping: Record<string, NetworkMappingTarget> = { ...batch.networkMapping };
+
+    for (const entry of dto.mappings) {
+      if (!entry.nodeId && !entry.createNew) {
+        throw new BadRequestException(`El nodo "${entry.legacyNetworkNodeKey}" debe indicar nodeId o createNew.`);
+      }
+      if (entry.nodeId) {
+        const node = await this.networkNodeRepository.findOneBy({ id: entry.nodeId });
+        if (!node) {
+          throw new BadRequestException(`Nodo de red ${entry.nodeId} no encontrado.`);
+        }
+        updatedMapping[entry.legacyNetworkNodeKey] = { nodeId: entry.nodeId };
+      } else if (entry.createNew) {
+        const zone = await this.zoneRepository.findOneBy({ id: entry.createNew.zoneId });
+        if (!zone) {
+          throw new BadRequestException(`Zona ${entry.createNew.zoneId} no encontrada.`);
+        }
+        updatedMapping[entry.legacyNetworkNodeKey] = {
+          createNew: { name: entry.createNew.name, zoneId: entry.createNew.zoneId },
+        };
+      }
+    }
+
+    const { rows } = await this.reparseStoredFile(batch);
+    const distinctKeys = new Set(
+      rows.map((row) => buildNetworkNodeKey(row.router)).filter((key) => key !== ''),
+    );
+    const missingKeys = [...distinctKeys].filter((key) => !updatedMapping[key]);
+
+    batch.networkMapping = updatedMapping;
+    batch.status = this.isFullyResolved(this.missingLocationKeys(rows, batch.locationMapping), rows, updatedMapping)
+      ? 'MAPPED'
+      : 'ANALYZED';
+    await this.batchRepository.save(batch);
+
+    return { resolved: missingKeys.length === 0, missingKeys };
+  }
+
+  private missingLocationKeys(rows: LegacyClientRow[], locationMapping: Record<string, LocationMappingTarget>): string[] {
+    const distinctKeys = new Set(
+      rows.map((row) => buildLocationKey(row.barrio, row.ciudadMunicipio)).filter((key) => key !== '||'),
+    );
+    return [...distinctKeys].filter((key) => !locationMapping[key]);
+  }
+
+  private isFullyResolved(
+    missingLocationKeys: string[],
+    rows: LegacyClientRow[],
+    networkMapping: Record<string, NetworkMappingTarget>,
+  ): boolean {
+    const distinctNetworkKeys = new Set(rows.map((row) => buildNetworkNodeKey(row.router)).filter((key) => key !== ''));
+    const missingNetworkKeys = [...distinctNetworkKeys].filter((key) => !networkMapping[key]);
+    return missingLocationKeys.length === 0 && missingNetworkKeys.length === 0;
   }
 
   async confirm(batchId: string): Promise<void> {
@@ -364,6 +460,70 @@ export class ClientsImportService {
       return normalizedName.startsWith(`${normalizedCiudad} `) || normalizedCiudad.startsWith(`${normalizedName} `);
     });
     return prefixMatches.length === 1 ? prefixMatches[0] : null;
+  }
+
+  private summarizeNetworkNodes(
+    rows: LegacyClientRow[],
+    autoResolved: Map<string, AutoResolvedNetworkNode>,
+  ): DistinctNetworkNodeSummary[] {
+    const byKey = new Map<string, { router: string; zona: string; occurrences: number }>();
+
+    for (const row of rows) {
+      const key = buildNetworkNodeKey(row.router);
+      if (!key) continue;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.occurrences += 1;
+      } else {
+        byKey.set(key, { router: (row.router || '').trim(), zona: (row.zona || '').trim(), occurrences: 1 });
+      }
+    }
+
+    return [...byKey.entries()]
+      .map(([legacyNetworkNodeKey, value]) => {
+        const auto = autoResolved.get(legacyNetworkNodeKey);
+        return {
+          legacyNetworkNodeKey,
+          router: value.router,
+          zona: value.zona,
+          occurrences: value.occurrences,
+          resolved: Boolean(auto),
+          autoMatch: auto ? { nodeId: auto.nodeId, nodeName: auto.nodeName } : undefined,
+        };
+      })
+      .sort((a, b) => b.occurrences - a.occurrences);
+  }
+
+  /**
+   * Empareja cada "Router" distinto del archivo contra un NetworkNodeEntity
+   * ya existente por nombre (sin tildes/mayúsculas) — NUNCA crea un nodo
+   * automáticamente aquí (a diferencia de los sectores): un nodo representa
+   * un equipo físico real, así que si no hay match exacto, queda para que el
+   * admin confirme manualmente (ver submitNetworkMapping()) en vez de
+   * arriesgarse a crear un nodo "fantasma" sin IP de gestión por un typo en
+   * el Excel (ver el caso real "Toros Gpon RB165" vs. "Los Toros").
+   */
+  private async autoResolveNetworkNodes(rows: LegacyClientRow[]): Promise<Map<string, AutoResolvedNetworkNode>> {
+    const distinctByKey = new Map<string, string>(); // key normalizado -> texto "Router" tal cual
+    for (const row of rows) {
+      const key = buildNetworkNodeKey(row.router);
+      if (!key || distinctByKey.has(key)) continue;
+      distinctByKey.set(key, (row.router || '').trim());
+    }
+
+    const result = new Map<string, AutoResolvedNetworkNode>();
+    if (distinctByKey.size === 0) return result;
+
+    const nodes = await this.networkNodeRepository.find({ where: { isActive: true } });
+    for (const [key, router] of distinctByKey) {
+      const normalizedRouter = normalizeGeoName(router);
+      const match = nodes.find((n) => normalizeGeoName(n.name) === normalizedRouter);
+      if (match) {
+        result.set(key, { target: { nodeId: match.id }, nodeId: match.id, nodeName: match.name });
+      }
+    }
+
+    return result;
   }
 
   private async summarizePlans(rows: LegacyClientRow[]): Promise<DistinctPlanSummary[]> {

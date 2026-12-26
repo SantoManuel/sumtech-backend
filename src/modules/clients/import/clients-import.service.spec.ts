@@ -8,6 +8,8 @@ import { ClientImportRowErrorEntity } from '../entities/client-import-row-error.
 import { PlanEntity } from '../../plans/entities/plan.entity';
 import { SectorEntity } from '../../geography/entities/sector.entity';
 import { MunicipalityEntity } from '../../geography/entities/municipality.entity';
+import { NetworkNodeEntity } from '../../network/entities/network-node.entity';
+import { ZoneEntity } from '../../network/entities/zone.entity';
 import { MinioStorageService } from '../../storage/minio-storage.service';
 import { TenantContextService } from '../../../common/tenancy/tenant-context.service';
 
@@ -58,6 +60,8 @@ describe('ClientsImportService', () => {
   let planRepo: any;
   let sectorRepo: any;
   let municipalityRepo: any;
+  let networkNodeRepo: any;
+  let zoneRepo: any;
   let minioStorage: any;
   let importQueue: any;
 
@@ -86,6 +90,13 @@ describe('ClientsImportService', () => {
       findOneBy: jest.fn().mockResolvedValue({ id: 'muni-1', name: 'Azua' }),
       find: jest.fn().mockResolvedValue([]),
     };
+    networkNodeRepo = {
+      findOneBy: jest.fn().mockResolvedValue(null),
+      find: jest.fn().mockResolvedValue([]),
+    };
+    zoneRepo = {
+      findOneBy: jest.fn().mockResolvedValue({ id: 'zone-1', name: 'Zona Test' }),
+    };
     minioStorage = {
       uploadBuffer: jest.fn().mockResolvedValue('client-imports/clientes.csv'),
       getObjectBuffer: jest.fn(),
@@ -102,6 +113,8 @@ describe('ClientsImportService', () => {
         { provide: getRepositoryToken(PlanEntity), useValue: planRepo },
         { provide: getRepositoryToken(SectorEntity), useValue: sectorRepo },
         { provide: getRepositoryToken(MunicipalityEntity), useValue: municipalityRepo },
+        { provide: getRepositoryToken(NetworkNodeEntity), useValue: networkNodeRepo },
+        { provide: getRepositoryToken(ZoneEntity), useValue: zoneRepo },
         { provide: MinioStorageService, useValue: minioStorage },
         { provide: getQueueToken(CLIENTS_IMPORT_QUEUE), useValue: importQueue },
         { provide: TenantContextService, useValue: { getSlug: jest.fn().mockReturnValue('tenant-test') } },

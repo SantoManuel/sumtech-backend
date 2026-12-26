@@ -11,6 +11,7 @@ import { AddressGpsRequestEntity } from './entities/address-gps-request.entity';
 import { ContractEntity } from './entities/contract.entity';
 import { ClientImportBatchEntity } from './entities/client-import-batch.entity';
 import { ClientImportRowErrorEntity } from './entities/client-import-row-error.entity';
+import { ClientLegacyBillingSnapshotEntity } from './entities/client-legacy-billing-snapshot.entity';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../users/entities/role.entity';
 import { AuditLogEntity } from '../users/entities/audit-log.entity';
@@ -19,6 +20,8 @@ import { PlanEntity } from '../plans/entities/plan.entity';
 import { SectorEntity } from '../geography/entities/sector.entity';
 import { MunicipalityEntity } from '../geography/entities/municipality.entity';
 import { ProvinceEntity } from '../geography/entities/province.entity';
+import { NetworkNodeEntity } from '../network/entities/network-node.entity';
+import { ZoneEntity } from '../network/entities/zone.entity';
 import { UsersModule } from '../users/users.module';
 import { PrintingModule } from '../printing/printing.module';
 import { DgiiModule } from '../invoicing/dgii/dgii.module';
@@ -41,6 +44,7 @@ import { ClientsImportProcessor } from './import/clients-import.processor';
       ContractEntity,
       ClientImportBatchEntity,
       ClientImportRowErrorEntity,
+      ClientLegacyBillingSnapshotEntity,
       UserEntity,
       RoleEntity,
       AuditLogEntity,
@@ -49,6 +53,8 @@ import { ClientsImportProcessor } from './import/clients-import.processor';
       SectorEntity,
       MunicipalityEntity,
       ProvinceEntity,
+      NetworkNodeEntity,
+      ZoneEntity,
     ]),
     BullModule.registerQueue({ name: CLIENTS_IMPORT_QUEUE }),
     UsersModule,

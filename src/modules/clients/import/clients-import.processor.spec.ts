@@ -4,6 +4,7 @@ import { FindOperator } from 'typeorm';
 import { ClientsImportProcessor } from './clients-import.processor';
 import { ClientImportBatchEntity } from '../entities/client-import-batch.entity';
 import { ClientImportRowErrorEntity } from '../entities/client-import-row-error.entity';
+import { ClientLegacyBillingSnapshotEntity } from '../entities/client-legacy-billing-snapshot.entity';
 import { ClientEntity } from '../entities/client.entity';
 import { AddressEntity } from '../entities/address.entity';
 import { ContractEntity } from '../entities/contract.entity';
@@ -12,6 +13,9 @@ import { SectorEntity } from '../../geography/entities/sector.entity';
 import { InvoiceEntity } from '../../invoicing/entities/invoice.entity';
 import { UserEntity } from '../../users/entities/user.entity';
 import { RoleEntity } from '../../users/entities/role.entity';
+import { NetworkNodeEntity } from '../../network/entities/network-node.entity';
+import { NetworkProvisioningService } from '../../network/network-provisioning.service';
+import { buildNetworkNodeKey } from './legacy-field-mappers';
 import { MinioStorageService } from '../../storage/minio-storage.service';
 import { TenantContextService } from '../../../common/tenancy/tenant-context.service';
 import { TenantConnectionManagerService } from '../../../common/tenancy/tenant-connection-manager.service';
@@ -104,6 +108,7 @@ describe('ClientsImportProcessor', () => {
   let processor: ClientsImportProcessor;
   let batchRepo: any;
   let rowErrorRepo: ReturnType<typeof makeInMemoryRepo>;
+  let legacySnapshotRepo: ReturnType<typeof makeInMemoryRepo>;
   let clientRepo: ReturnType<typeof makeInMemoryRepo>;
   let addressRepo: ReturnType<typeof makeInMemoryRepo>;
   let contractRepo: ReturnType<typeof makeInMemoryRepo>;
@@ -112,6 +117,8 @@ describe('ClientsImportProcessor', () => {
   let invoiceRepo: ReturnType<typeof makeInMemoryRepo>;
   let userRepo: ReturnType<typeof makeInMemoryRepo>;
   let roleRepo: ReturnType<typeof makeInMemoryRepo>;
+  let networkNodeRepo: ReturnType<typeof makeInMemoryRepo>;
+  let networkProvisioningService: any;
   let minioStorage: any;
   let batch: ClientImportBatchEntity;
 
@@ -133,6 +140,7 @@ describe('ClientsImportProcessor', () => {
       updatedCount: 0,
       errorCount: 0,
       locationMapping: { 'LAS YAYAS||AZUA': { sectorId: 'sector-1' } },
+      networkMapping: {},
       createdAt: new Date(),
     } as ClientImportBatchEntity;
 
@@ -144,6 +152,7 @@ describe('ClientsImportProcessor', () => {
       }),
     };
     rowErrorRepo = makeInMemoryRepo('row-error');
+    legacySnapshotRepo = makeInMemoryRepo('legacy-snapshot');
     clientRepo = makeInMemoryRepo('client');
     addressRepo = makeInMemoryRepo('address');
     contractRepo = makeInMemoryRepo('contract');
@@ -153,6 +162,17 @@ describe('ClientsImportProcessor', () => {
     invoiceRepo = makeInMemoryRepo('invoice');
     userRepo = makeInMemoryRepo('user');
     roleRepo = makeInMemoryRepo('role');
+    networkNodeRepo = makeInMemoryRepo('network-node');
+    networkProvisioningService = {
+      accesses: [] as any[],
+      importLegacyAccess: jest.fn(async (contractId: string, data: any) => {
+        const access = { contractId, ...data };
+        const idx = networkProvisioningService.accesses.findIndex((a: any) => a.contractId === contractId);
+        if (idx >= 0) networkProvisioningService.accesses[idx] = access;
+        else networkProvisioningService.accesses.push(access);
+        return access;
+      }),
+    };
     minioStorage = {
       getObjectBuffer: jest.fn(),
       uploadBuffer: jest.fn().mockResolvedValue('client-import-credentials/credenciales_batch-1.csv'),
@@ -176,6 +196,7 @@ describe('ClientsImportProcessor', () => {
         ClientsImportProcessor,
         { provide: getRepositoryToken(ClientImportBatchEntity), useValue: batchRepo },
         { provide: getRepositoryToken(ClientImportRowErrorEntity), useValue: rowErrorRepo },
+        { provide: getRepositoryToken(ClientLegacyBillingSnapshotEntity), useValue: legacySnapshotRepo },
         { provide: getRepositoryToken(ClientEntity), useValue: clientRepo },
         { provide: getRepositoryToken(AddressEntity), useValue: addressRepo },
         { provide: getRepositoryToken(ContractEntity), useValue: contractRepo },
@@ -184,6 +205,8 @@ describe('ClientsImportProcessor', () => {
         { provide: getRepositoryToken(InvoiceEntity), useValue: invoiceRepo },
         { provide: getRepositoryToken(UserEntity), useValue: userRepo },
         { provide: getRepositoryToken(RoleEntity), useValue: roleRepo },
+        { provide: getRepositoryToken(NetworkNodeEntity), useValue: networkNodeRepo },
+        { provide: NetworkProvisioningService, useValue: networkProvisioningService },
         { provide: MinioStorageService, useValue: minioStorage },
         { provide: TenantContextService, useValue: tenantContextMock },
         { provide: TenantConnectionManagerService, useValue: connectionManagerMock },
@@ -514,6 +537,240 @@ describe('ClientsImportProcessor', () => {
       const csvContent = (minioStorage.uploadBuffer.mock.calls[0][0] as Buffer).toString('utf8');
       const lines = csvContent.replace(/^﻿/, '').split('\r\n');
       expect(lines).toHaveLength(3); // encabezado + 2 clientes
+    });
+  });
+
+  describe('columnas nuevas de la Fase 2 (Plan Precio / Descuento / Día de Corte / snapshot histórico)', () => {
+    const EXTENDED_HEADER =
+      'Nombre,DNI/C.I./C.C./IFE,Telefono,Direccion,Barrio/Localidad,Ciudad/Municipio,Coordenadas,Estado,Plan Internet,Fecha Instalacion,Saldo,Plan Precio,Descuento,Dia de Corte,Estado Facturas,Pagos Pendientes,Pagos Realizados,Ultima Factura Pagada';
+
+    function extendedCsvRow(overrides: Partial<Record<string, string>> = {}): string {
+      const defaults = {
+        nombre: 'Keiri Esther De Leon',
+        dni: '126-0003059-2',
+        telefono: '8495016749',
+        direccion: 'Frente al almacen',
+        barrio: 'Las Yayas',
+        ciudad: 'Azua',
+        coords: '',
+        estado: 'Activo',
+        plan: '20Mbps 850.00',
+        fecha: '21/12/2026',
+        saldo: '0,00',
+        planPrecio: '850,00',
+        descuento: '0,00',
+        diaCorte: '6/1/2027',
+        estadoFacturas: 'Pagadas',
+        pagosPendientes: '0, $0.00',
+        pagosRealizados: '1, $1500.00',
+        ultimaFactura: '#52169 - 22/12/2026',
+        ...overrides,
+      };
+      const quote = (v: string) => `"${v.replace(/"/g, '""')}"`;
+      return [
+        defaults.nombre,
+        defaults.dni,
+        defaults.telefono,
+        defaults.direccion,
+        defaults.barrio,
+        defaults.ciudad,
+        defaults.coords,
+        defaults.estado,
+        defaults.plan,
+        defaults.fecha,
+        defaults.saldo,
+        defaults.planPrecio,
+        defaults.descuento,
+        defaults.diaCorte,
+        defaults.estadoFacturas,
+        defaults.pagosPendientes,
+        defaults.pagosRealizados,
+        defaults.ultimaFactura,
+      ]
+        .map(quote)
+        .join(',');
+    }
+
+    it('deriva billingDay de "Día de Corte" (no 15 fijo) y guarda el snapshot histórico completo', async () => {
+      const content = `${EXTENDED_HEADER}\n${extendedCsvRow()}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows).toHaveLength(1);
+      expect(contractRepo.rows[0]).toMatchObject({ billingDay: 6 });
+
+      expect(legacySnapshotRepo.rows).toHaveLength(1);
+      expect(legacySnapshotRepo.rows[0]).toMatchObject({
+        contractId: contractRepo.rows[0].id,
+        estadoFacturasRaw: 'Pagadas',
+        diaCorteRaw: '6/1/2027',
+        diaCorteFecha: '2027-01-06',
+        pagosPendientesCount: 0,
+        pagosPendientesAmount: 0,
+        pagosRealizadosCount: 1,
+        pagosRealizadosAmount: 1500,
+        ultimaFacturaPagadaNumero: '52169',
+        ultimaFacturaPagadaFecha: '2026-12-22',
+        descuentoOriginal: 0,
+      });
+    });
+
+    it('"Descuento" no se escribe en el contrato (Decisión A: es histórico, no afecta facturación)', async () => {
+      const content = `${EXTENDED_HEADER}\n${extendedCsvRow({ descuento: '200,00' })}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows[0]).not.toHaveProperty('discountAmount');
+      expect(legacySnapshotRepo.rows[0]).toMatchObject({ descuentoOriginal: 200 });
+    });
+
+    it('"SERVICIO IPTV" sin "Mbps" usa Plan Precio como respaldo y crea el plan como TV con 10% de ISC (Ley 253-12)', async () => {
+      const content = `${EXTENDED_HEADER}\n${extendedCsvRow({
+        dni: '010-0054788-3',
+        plan: 'SERVICIO IPTV',
+        planPrecio: '450,00',
+      })}`;
+      await processor.process(makeJob(content));
+
+      expect(planRepo.rows).toHaveLength(1);
+      expect(planRepo.rows[0]).toMatchObject({ serviceType: 'TV', speedMbps: 0, monthlyPrice: 450, iscRate: 0.1 });
+      expect(contractRepo.rows).toHaveLength(1);
+    });
+
+    it('"Plan Combo 0 - Solo Cable" con Plan Precio=$1 SÍ crea contrato (Decisión B: no se descarta por precio bajo)', async () => {
+      const content = `${EXTENDED_HEADER}\n${extendedCsvRow({
+        dni: '010-0064653-7',
+        plan: 'Plan Combo 0 - Solo Cable',
+        planPrecio: '1,00',
+      })}`;
+      await processor.process(makeJob(content));
+
+      expect(planRepo.rows).toHaveLength(1);
+      expect(planRepo.rows[0]).toMatchObject({ serviceType: 'DUAL', monthlyPrice: 1 });
+      expect(contractRepo.rows).toHaveLength(1);
+      expect(batch.errorCount).toBe(0);
+    });
+
+    it('sin "Día de Corte" (columna vacía) cae al default de 15, igual que antes', async () => {
+      const content = `${EXTENDED_HEADER}\n${extendedCsvRow({ diaCorte: '' })}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows[0]).toMatchObject({ billingDay: 15 });
+    });
+  });
+
+  describe('Fase 3 — aprovisionamiento de red en el mismo asistente', () => {
+    const NETWORK_HEADER =
+      'Nombre,DNI/C.I./C.C./IFE,Telefono,Direccion,Barrio/Localidad,Ciudad/Municipio,Coordenadas,Estado,Plan Internet,Fecha Instalacion,Saldo,Zona,Router,Usuario,Servicio,Ip';
+
+    function networkCsvRow(overrides: Partial<Record<string, string>> = {}): string {
+      const defaults = {
+        nombre: 'Keiri Esther De Leon',
+        dni: '126-0003059-2',
+        telefono: '8495016749',
+        direccion: 'Frente al almacen',
+        barrio: 'Las Yayas',
+        ciudad: 'Azua',
+        coords: '',
+        estado: 'Activo',
+        plan: '20Mbps 850.00',
+        fecha: '21/12/2026',
+        saldo: '0,00',
+        zona: 'Toros Gpon RB165',
+        router: 'Toros Gpon RB165',
+        usuario: 'm1517@tecmas',
+        servicio: 'M1517',
+        ip: '100.67.11.112',
+        ...overrides,
+      };
+      const quote = (v: string) => `"${v.replace(/"/g, '""')}"`;
+      return [
+        defaults.nombre,
+        defaults.dni,
+        defaults.telefono,
+        defaults.direccion,
+        defaults.barrio,
+        defaults.ciudad,
+        defaults.coords,
+        defaults.estado,
+        defaults.plan,
+        defaults.fecha,
+        defaults.saldo,
+        defaults.zona,
+        defaults.router,
+        defaults.usuario,
+        defaults.servicio,
+        defaults.ip,
+      ]
+        .map(quote)
+        .join(',');
+    }
+
+    it('con el nodo ya mapeado a uno existente, vincula username/servicio/ip/nodo SIN ejecutar nada en el equipo (solo DB)', async () => {
+      networkNodeRepo.rows.push({ id: 'node-los-toros', name: 'Los Toros', isActive: true } as any);
+      batch.networkMapping = { [buildNetworkNodeKey('Toros Gpon RB165')]: { nodeId: 'node-los-toros' } };
+
+      const content = `${NETWORK_HEADER}\n${networkCsvRow()}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows).toHaveLength(1);
+      expect(networkProvisioningService.importLegacyAccess).toHaveBeenCalledTimes(1);
+      expect(networkProvisioningService.accesses[0]).toMatchObject({
+        contractId: contractRepo.rows[0].id,
+        nodeId: 'node-los-toros',
+        username: 'm1517@tecmas',
+        serviceAlias: 'M1517',
+        ipAddress: '100.67.11.112',
+        connectionStatus: 'ACTIVE',
+      });
+      expect(batch.errorCount).toBe(0);
+    });
+
+    it('con "Estado = Suspendido", el acceso de red queda con connectionStatus SUSPENDED (distinto del status del contrato)', async () => {
+      networkNodeRepo.rows.push({ id: 'node-los-toros', name: 'Los Toros', isActive: true } as any);
+      batch.networkMapping = { [buildNetworkNodeKey('Toros Gpon RB165')]: { nodeId: 'node-los-toros' } };
+
+      const content = `${NETWORK_HEADER}\n${networkCsvRow({ estado: 'Suspendido' })}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows[0]).toMatchObject({ status: 'SUSPENDED' });
+      expect(networkProvisioningService.accesses[0]).toMatchObject({ connectionStatus: 'SUSPENDED' });
+    });
+
+    it('Router sin mapeo resuelto se reporta como error de fila — el cliente/contrato ya creados no se pierden', async () => {
+      batch.networkMapping = {}; // "Toros Gpon RB165" no tiene mapeo
+
+      const content = `${NETWORK_HEADER}\n${networkCsvRow()}`;
+      await processor.process(makeJob(content));
+
+      expect(batch.errorCount).toBe(1);
+      expect(rowErrorRepo.rows[0]).toMatchObject({ errorMessage: expect.stringContaining('no tiene mapeo resuelto') });
+      expect(clientRepo.rows).toHaveLength(1); // cliente sí se creó
+      expect(contractRepo.rows).toHaveLength(1); // contrato sí se creó
+      expect(networkProvisioningService.importLegacyAccess).not.toHaveBeenCalled();
+    });
+
+    it('fila sin ningún dato de red (Zona/Router/Usuario/Servicio/Ip vacíos) no llama a importLegacyAccess', async () => {
+      const content = `${NETWORK_HEADER}\n${networkCsvRow({ zona: '', router: '', usuario: '', servicio: '', ip: '' })}`;
+      await processor.process(makeJob(content));
+
+      expect(contractRepo.rows).toHaveLength(1);
+      expect(networkProvisioningService.importLegacyAccess).not.toHaveBeenCalled();
+      expect(batch.errorCount).toBe(0);
+    });
+
+    it('reutiliza el mismo nodo para 2 filas con el mismo "Router" (no vuelve a resolver por cada fila)', async () => {
+      networkNodeRepo.rows.push({ id: 'node-los-toros', name: 'Los Toros', isActive: true } as any);
+      batch.networkMapping = { [buildNetworkNodeKey('Toros Gpon RB165')]: { nodeId: 'node-los-toros' } };
+
+      const content = [
+        NETWORK_HEADER,
+        networkCsvRow({ dni: '070-1111111-1' }),
+        networkCsvRow({ dni: '070-2222222-2', nombre: 'Cliente Dos', usuario: 'm2@tecmas', servicio: 'M2', ip: '100.67.11.2' }),
+      ].join('\n');
+
+      await processor.process(makeJob(content));
+
+      expect(networkProvisioningService.accesses).toHaveLength(2);
+      expect(networkProvisioningService.accesses.every((a: any) => a.nodeId === 'node-los-toros')).toBe(true);
     });
   });
 });

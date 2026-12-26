@@ -3,6 +3,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { ClientsImportService } from './import/clients-import.service';
 import { SubmitLocationMappingDto } from './dto/submit-location-mapping.dto';
+import { SubmitNetworkMappingDto } from './dto/submit-network-mapping.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/role.enum';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -59,6 +60,11 @@ export class ClientsImportController {
   @Patch(':batchId/location-mapping')
   async submitLocationMapping(@Param('batchId') batchId: string, @Body() dto: SubmitLocationMappingDto) {
     return this.clientsImportService.submitLocationMapping(batchId, dto);
+  }
+
+  @Patch(':batchId/network-mapping')
+  async submitNetworkMapping(@Param('batchId') batchId: string, @Body() dto: SubmitNetworkMappingDto) {
+    return this.clientsImportService.submitNetworkMapping(batchId, dto);
   }
 
   @Post(':batchId/confirm')

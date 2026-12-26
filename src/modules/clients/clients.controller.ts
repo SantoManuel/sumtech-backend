@@ -229,4 +229,10 @@ export class ClientsController {
     const limitNum = limit ? parseInt(limit, 10) : undefined;
     return this.clientsService.getClientInvoices(id, status, openOnly === 'true', pageNum, limitNum);
   }
+
+  @Get(':id/legacy-billing-snapshots')
+  @Roles(Role.ADMIN, Role.GERENTE, Role.CAJERO, Role.AGENTE_CRM, Role.TECNICO)
+  async getLegacyBillingSnapshots(@Param('id') id: string) {
+    return this.clientsService.getLegacyBillingSnapshots(id);
+  }
 }
