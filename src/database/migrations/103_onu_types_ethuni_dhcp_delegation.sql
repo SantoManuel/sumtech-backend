@@ -12,7 +12,7 @@ ALTER TABLE "net"."onu_types"
   ADD COLUMN IF NOT EXISTS "supports_ethuni_dhcp_delegation" BOOLEAN NOT NULL DEFAULT TRUE;
 
 COMMENT ON COLUMN "net"."onu_types"."supports_ethuni_dhcp_delegation" IS
-  'Si el firmware OMCI de este modelo acepta "dhcp-ip ethuni eth_0/N from-onu". FALSE para modelos que lo rechazan con "unknown ME" (ej. HUAWEY-BT546XG) -- el driver omite esas líneas del script de autorización/TR-069 cuando es FALSE.';
+  'Si el firmware OMCI de este modelo acepta "dhcp-ip ethuni eth_0/N from-onu". FALSE para modelos que lo rechazan con "unknown ME" (ej. HUAWEY-BT546XG): el driver omite esas líneas del script de autorización/TR-069 cuando es FALSE.';
 
 UPDATE "net"."onu_types"
 SET "supports_ethuni_dhcp_delegation" = FALSE
